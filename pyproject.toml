@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Turn a CSV of restaurant reviews into an HTML report of what customers praise and complain about."
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["anthropic"]
+dependencies = ["anthropic", "openpyxl"]
 
 [project.optional-dependencies]
 dev = ["pytest"]

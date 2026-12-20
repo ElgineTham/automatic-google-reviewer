@@ -1,0 +1,126 @@
+{
+  "reviews": [
+    {
+      "reviewId": "fict-001",
+      "reviewer": {
+        "displayName": "Guest 1"
+      },
+      "starRating": "THREE",
+      "createTime": "2026-09-30T17:10:00Z",
+      "updateTime": "2026-09-30T17:10:00Z",
+      "comment": "Food was fine but a bit salty, and we waited a while to be seated."
+    },
+    {
+      "reviewId": "fict-002",
+      "reviewer": {
+        "displayName": "Guest 2"
+      },
+      "starRating": "FIVE",
+      "createTime": "2026-10-01T18:11:00Z",
+      "updateTime": "2026-10-01T18:11:00Z",
+      "comment": "(Translated by Google) Best dumplings in the neighborhood, crisp on the bottom and juicy inside.\n\n(Original)\n이 동네 최고의 만두예요, 바닥은 바삭하고 속은 육즙이 가득해요."
+    },
+    {
+      "reviewId": "fict-003",
+      "reviewer": {
+        "displayName": "Guest 3"
+      },
+      "starRating": "ONE",
+      "createTime": "2026-10-02T19:12:00Z",
+      "updateTime": "2026-10-02T19:12:00Z",
+      "comment": "Terrible wait time, dirty table and overpriced. Very disappointed."
+    },
+    {
+      "reviewId": "fict-004",
+      "reviewer": {
+        "displayName": "Guest 4"
+      },
+      "starRating": "FIVE",
+      "createTime": "2026-10-03T20:13:00Z",
+      "updateTime": "2026-10-03T20:13:00Z"
+    },
+    {
+      "reviewId": "fict-005",
+      "reviewer": {
+        "displayName": "Guest 5"
+      },
+      "starRating": "FIVE",
+      "createTime": "2026-10-05T21:14:00Z",
+      "updateTime": "2026-10-05T21:14:00Z",
+      "comment": "Great value, the lunch set is generous for the price."
+    },
+    {
+      "reviewId": "fict-006",
+      "reviewer": {
+        "displayName": "Guest 6"
+      },
+      "starRating": "THREE",
+      "createTime": "2026-10-06T17:15:00Z",
+      "updateTime": "2026-10-06T17:15:00Z",
+      "comment": "Food was fine but a bit salty, and we waited a while to be seated."
+    },
+    {
+      "reviewId": "fict-007",
+      "reviewer": {
+        "displayName": "Guest 7"
+      },
+      "starRating": "FIVE",
+      "createTime": "2026-10-06T18:16:00Z",
+      "updateTime": "2026-10-06T18:16:00Z",
+      "comment": "Fresh ingredients and the broth tasted like it had simmered all day."
+    },
+    {
+      "reviewId": "fict-008",
+      "reviewer": {
+        "displayName": "Guest 8"
+      },
+      "starRating": "ONE",
+      "createTime": "2026-10-07T19:17:00Z",
+      "updateTime": "2026-10-07T19:17:00Z",
+      "comment": "Found a hair in my soup and the manager just shrugged."
+    },
+    {
+      "reviewId": "fict-009",
+      "reviewer": {
+        "displayName": "Guest 9"
+      },
+      "starRating": "FIVE",
+      "createTime": "2026-10-07T20:18:00Z",
+      "updateTime": "2026-10-07T20:18:00Z",
+      "comment": "Staff were friendly and checked on us without hovering."
+    },
+    {
+      "reviewId": "fict-010",
+      "reviewer": {
+        "displayName": "Guest 10"
+      },
+      "starRating": "FOUR",
+      "createTime": "2026-10-08T21:19:00Z",
+      "updateTime": "2026-10-08T21:19:00Z",
+      "comment": "Friendly team and a clean place, the spicy broth was great."
+    },
+    {
+      "reviewId": "fict-011",
+      "reviewer": {
+        "displayName": "Guest 11"
+      },
+      "starRating": "FIVE",
+      "createTime": "2026-10-09T17:20:00Z",
+      "updateTime": "2026-10-09T17:20:00Z",
+      "comment": "Wonderful, friendly service,\nand the pork buns are a must."
+    },
+    {
+      "reviewId": "fict-012",
+      "reviewer": {
+        "displayName": "Guest 12"
+      },
+      "starRating": "FIVE",
+      "createTime": "2026-10-09T18:21:00Z",
+      "updateTime": "2026-10-09T18:21:00Z",
+      "comment": "Great value, the lunch set is generous for the price."
+    }
+  ],
+  "averageRating": 3.92,
+  "totalReviewCount": 12,
+  "nextPageToken": "fictional-token"
+}

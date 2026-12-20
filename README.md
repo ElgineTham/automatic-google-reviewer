@@ -121,6 +121,22 @@ python -m review_insights data/jangan/reviews.csv --name "JangAn Sullungtang" --
 
 Dates in that dataset are approximate (public review pages often show only relative dates such as "3 months ago"), so do not read short-period results from it as exact.
 
+## Converting other review files
+
+If your reviews come from somewhere else, convert them to the `date,rating,text` CSV first:
+
+```bash
+python -m review_insights.convert INPUT --out reviews.csv
+python -m review_insights reviews.csv --name "My Restaurant"
+```
+
+- **Supported files:** `.json` (a list of reviews, or an object with a list of reviews such as the Google Business Profile API's `reviews`), `.jsonl` / `.ndjson`, `.xlsx` (first sheet only) and `.csv` (comma, semicolon or tab delimited).
+- **Column matching:** the converter finds the rating, text and date columns by common names (`starRating`, `Stars`, `comment`, `review_text`, `createTime`, `Review Date`, `Published At` and more). Nested JSON fields such as `text.text` are supported. Dates are read as written (US `M/D/YYYY` for slashes), Unix timestamps as UTC. Google's "(Translated by Google) ... (Original) ..." text keeps the original.
+- **Overrides:** if it can't tell, choose the columns yourself with `--rating-col`, `--text-col` and `--date-col` (exact column names).
+- **Skipped rows:** a row with a missing or unreadable rating or date is skipped and listed (the first 20) in the output. Nothing is guessed. Reviews with a rating but no text are kept. If nothing can be converted, no file is written and the exit code is 2.
+- **Out of scope:** `.xls`, PDF and HTML files, other Excel sheets, nested "place > reviews" exports, rating scales other than 1 to 5, relative dates ("2 months ago"), day-first dates, de-duplication, and fetching reviews from any site or API.
+- **Examples:** fictional files in `examples/convert/` (`google_api.json`, `outscraper.json`, `birdeye.xlsx`, `other_columns.csv`).
+
 ## For developers and AI agents
 
 - Package: `src/review_insights/` (src layout). Entry point: `python -m review_insights`.

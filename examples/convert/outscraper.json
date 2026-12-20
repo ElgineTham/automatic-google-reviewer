@@ -1,0 +1,98 @@
+[
+  {
+    "review_id": "fict-001",
+    "author_title": "Guest 1",
+    "review_rating": 3,
+    "review_text": "Food was fine but a bit salty, and we waited a while to be seated.",
+    "review_datetime_utc": "09/30/2026 18:05:00",
+    "review_timestamp": 1790791500
+  },
+  {
+    "review_id": "fict-002",
+    "author_title": "Guest 2",
+    "review_rating": 5,
+    "review_text": "Best dumplings in the neighborhood, crisp on the bottom and juicy inside.",
+    "review_datetime_utc": "10/01/2026 18:06:00",
+    "review_timestamp": 1790877960
+  },
+  {
+    "review_id": "fict-003",
+    "author_title": "Guest 3",
+    "review_rating": 1,
+    "review_text": "Terrible wait time, dirty table and overpriced. Very disappointed.",
+    "review_datetime_utc": "10/02/2026 18:07:00",
+    "review_timestamp": 1790964420
+  },
+  {
+    "review_id": "fict-004",
+    "author_title": "Guest 4",
+    "review_rating": 5,
+    "review_text": null,
+    "review_datetime_utc": "a while ago",
+    "review_timestamp": null
+  },
+  {
+    "review_id": "fict-005",
+    "author_title": "Guest 5",
+    "review_rating": 5,
+    "review_text": "Great value, the lunch set is generous for the price.",
+    "review_datetime_utc": "10/05/2026 18:09:00",
+    "review_timestamp": 1791223740
+  },
+  {
+    "review_id": "fict-006",
+    "author_title": "Guest 6",
+    "review_rating": 3,
+    "review_text": "Food was fine but a bit salty, and we waited a while to be seated.",
+    "review_datetime_utc": "10/06/2026 18:10:00",
+    "review_timestamp": 1791310200
+  },
+  {
+    "review_id": "fict-007",
+    "author_title": "Guest 7",
+    "review_rating": 5,
+    "review_text": "Fresh ingredients and the broth tasted like it had simmered all day.",
+    "review_datetime_utc": "10/06/2026 18:11:00",
+    "review_timestamp": 1791310260
+  },
+  {
+    "review_id": "fict-008",
+    "author_title": "Guest 8",
+    "review_rating": 1,
+    "review_text": "Found a hair in my soup and the manager just shrugged.",
+    "review_datetime_utc": "10/07/2026 18:12:00",
+    "review_timestamp": 1791396720
+  },
+  {
+    "review_id": "fict-009",
+    "author_title": "Guest 9",
+    "review_rating": 5,
+    "review_text": "Staff were friendly and checked on us without hovering.",
+    "review_datetime_utc": "10/07/2026 18:13:00",
+    "review_timestamp": 1791396780
+  },
+  {
+    "review_id": "fict-010",
+    "author_title": "Guest 10",
+    "review_rating": 4,
+    "review_text": "Friendly team and a clean place, the spicy broth was great.",
+    "review_datetime_utc": "10/08/2026 18:14:00",
+    "review_timestamp": 1791483240
+  },
+  {
+    "review_id": "fict-011",
+    "author_title": "Guest 11",
+    "review_rating": 5,
+    "review_text": "Wonderful, friendly service,\nand the pork buns are a must.",
+    "review_datetime_utc": "10/09/2026 18:15:00",
+    "review_timestamp": 1791569700
+  },
+  {
+    "review_id": "fict-012",
+    "author_title": "Guest 12",
+    "review_rating": 5,
+    "review_text": "Great value, the lunch set is generous for the price.",
+    "review_datetime_utc": "10/09/2026 18:16:00",
+    "review_timestamp": 1791569760
+  }
+]
