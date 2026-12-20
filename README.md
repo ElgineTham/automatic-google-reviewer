@@ -55,6 +55,7 @@ This analyzes the default 30-day window (2026-11-20 to 2026-12-19, about 35 revi
 | `--model MODEL` | `claude-haiku-5-5` | Claude model used for the analysis |
 | `--batch-size N` | `30` | Reviews sent to Claude per call, 1 to 100 |
 | `--concurrency N` | `4` | Claude calls running at the same time, 1 to 16 |
+| `--type TEXT` | detected | Restaurant type, for example `"sushi restaurant"`. If omitted, the AI works it out from the reviews |
 
 Reviews are sent in batches (30 per call by default) and several calls run in parallel (4 by default). This means far fewer calls, so the run is cheaper and faster, and in a test 30 per call kept quality close to one review per call. The report is the same whatever order the calls finish in. If any call fails, the run stops with exit code `4` and no report is written.
 
@@ -77,8 +78,22 @@ date,rating,text
 
 A bad date or rating stops the run with an error that names the data row, for example `row 3`. Reviews with empty text still count toward the totals but are not sent to the AI.
 
+## The action plan
+
+At the top of the report, before the praise and complaint lists, is an action plan written for a busy owner. After the reviews are analyzed, one more AI call reads every mention and writes: a short summary, the issues to fix with a specific suggested action for each, and the strengths worth promoting (for example in Google replies, the menu or signage).
+
+Issues are ranked by how serious they are for this kind of restaurant, not only by how often they come up:
+
+- **Critical**: food safety or hygiene (off smell, not fresh, raw, hair, illness), or a failure of what the restaurant is known for (not-fresh fish at a sushi place, soggy fried chicken, a coffee that is not hot, dry or rubbery beef in a beef soup). One review is enough to put a critical issue under **Fix first**.
+- **Major**: real problems such as long waits, rude or slow service, poor value, wrong orders, dirty tables. Under **Fix first** only if at least 2 different reviews mention it.
+- **Minor**: personal taste or small annoyances (music volume, parking, one side dish). They appear under Fix first only when fewer than 5 issues are there, and only if 2 or more reviews mention them.
+- Everything else goes to **Keep an eye on**, a lighter list. An issue mentioned by one reviewer is shown there, not as a priority.
+
+The AI writes the wording and judges severity. The code decides placement, counts the reviews and picks the quotes from real reviews, so an issue cannot cite a quote that was not in your reviews. If you pass `--type`, the AI uses it instead of guessing. If there is no review text, the plan just says there is not enough text to make recommendations.
+
 ## What the report contains
 
+- The action plan (see above): summary, Fix first, Keep an eye on, strengths to promote.
 - Restaurant name and the period covered (both dates included).
 - Number of reviews: total, positive (4 to 5 stars), neutral (3 stars), negative (1 to 2 stars), and the average rating.
 - **Praise** and **complaints**, each grouped into fixed categories, sorted by how many reviews mention them. Each category shows up to three recent example quotes.
@@ -109,7 +124,8 @@ Dates in that dataset are approximate (public review pages often show only relat
 ## For developers and AI agents
 
 - Package: `src/review_insights/` (src layout). Entry point: `python -m review_insights`.
-- Public API, all importable from `review_insights`: `Review`, `Mention`, `CategoryStat`, `Report`, `InputError`, `MissingAPIKeyError`, `ExtractionError`, `CATEGORIES`, `load_reviews`, `sentiment_of`, `parse_llm_response`, `ClaudeExtractor`, `build_report`, `render_html`, `main`.
+- Public API, all importable from `review_insights`: `Review`, `Mention`, `CategoryStat`, `Report`, `InputError`, `MissingAPIKeyError`, `ExtractionError`, `CATEGORIES`, `load_reviews`, `sentiment_of`, `parse_llm_response`, `parse_batch_response`, `parse_plan_response`, `assemble_plan`, `ClaudeExtractor`, `build_report`, `render_html`, `main`.
+- The plan types are `Evidence`, `DraftIssue`, `DraftStrength`, `PlanDraft`, `Issue`, `Strength` and `ActionPlan`; `Report.plan` is `None` unless `build_report` gets a `planner` (any object with `plan(evidence, restaurant_type) -> PlanDraft`).
 - Any object with `extract(text: str) -> list[Mention]` can replace `ClaudeExtractor`, which is how tests run without network access.
 - The `anthropic` SDK is imported only when `ClaudeExtractor.extract` runs.
 - Specification: `specs/review-insights.md`. Run the tests with `pytest tests/`.

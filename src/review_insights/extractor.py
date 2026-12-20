@@ -6,17 +6,20 @@ import os
 import re
 
 from .errors import NO_API_KEY_MESSAGE, ExtractionError, InputError, MissingAPIKeyError
-from .models import CATEGORIES, Mention
+from .models import (
+    CATEGORIES, DraftIssue, DraftStrength, Evidence, Mention, PlanDraft,
+)
 
 DEFAULT_MODEL = "claude-haiku-5-5"
 MAX_TOKENS = 2048
 MAX_TOKENS_BATCH = 16000
+MAX_TOKENS_PLAN = 16000
 _MAX_BATCH_TEXTS = 100
 
 _FENCE_RE = re.compile(r"^```[A-Za-z0-9_-]*[ \t]*\n?(.*?)\n?[ \t]*```$", re.DOTALL)
 
 
-def _load_array(raw: str) -> list:
+def _load_json(raw: str):
     text = raw.strip() if isinstance(raw, str) else ""
     m = _FENCE_RE.match(text)
     if m:
@@ -25,6 +28,11 @@ def _load_array(raw: str) -> list:
         data = json.loads(text)
     except (ValueError, RecursionError) as exc:
         raise ExtractionError(f"LLM reply is not valid JSON: {exc}") from exc
+    return data
+
+
+def _load_array(raw: str) -> list:
+    data = _load_json(raw)
     if not isinstance(data, list):
         raise ExtractionError("LLM reply is not a JSON array")
     return data
@@ -64,6 +72,92 @@ def parse_batch_response(raw: str, n: int) -> list[list[Mention]]:
         result[rid - 1].append(mention)
     return result
 
+
+_SEVERITIES = ("critical", "major", "minor")
+
+
+def _clean_ids(value, n: int) -> tuple[int, ...]:
+    if not isinstance(value, list):
+        return ()
+    ids: list[int] = []
+    for v in value:
+        if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= n:
+            continue
+        if v not in ids:
+            ids.append(v)
+    return tuple(ids)
+
+
+def _text_field(item: dict, key: str) -> str:
+    v = item.get(key)
+    return v.strip() if isinstance(v, str) else ""
+
+
+def _plan_category(item: dict) -> str:
+    c = item.get("category")
+    return c if isinstance(c, str) and c in CATEGORIES else "Other"
+
+
+def parse_plan_response(raw: str, n: int) -> PlanDraft:
+    data = _load_json(raw)
+    if not isinstance(data, dict):
+        raise ExtractionError("LLM reply is not a JSON object")
+    rtype, summary = data.get("restaurant_type"), data.get("summary")
+    if not isinstance(rtype, str) or not isinstance(summary, str):
+        raise ExtractionError("LLM reply is missing restaurant_type or summary")
+    raw_issues, raw_strengths = data.get("issues"), data.get("strengths")
+    if not isinstance(raw_issues, list) or not isinstance(raw_strengths, list):
+        raise ExtractionError("LLM reply is missing the issues or strengths list")
+    issues = []
+    for item in raw_issues:
+        if not isinstance(item, dict):
+            continue
+        title, action = _text_field(item, "title"), _text_field(item, "action")
+        severity = item.get("severity")
+        ids = _clean_ids(item.get("evidence_ids"), n)
+        if not title or not action or severity not in _SEVERITIES or not ids:
+            continue
+        issues.append(DraftIssue(title, severity, _plan_category(item), action, ids))
+    strengths = []
+    for item in raw_strengths:
+        if not isinstance(item, dict):
+            continue
+        title, promote = _text_field(item, "title"), _text_field(item, "promote")
+        ids = _clean_ids(item.get("evidence_ids"), n)
+        if not title or not promote or not ids:
+            continue
+        strengths.append(DraftStrength(title, _plan_category(item), promote, ids))
+    return PlanDraft(rtype.strip(), summary.strip(), tuple(issues), tuple(strengths))
+
+
+_PLAN_PROMPT = """You are an experienced restaurant operations consultant. Below are the things customers said in recent reviews of one restaurant, each as a numbered evidence item. Write an action plan for the owner, who is busy and wants to know what to fix first and what to promote.
+
+{type_line}
+
+Evidence items (id | kind | category | quote):
+{evidence}
+
+Categories (use exactly these names): {categories}
+
+Severity definitions. Judge severity for THIS restaurant type, not by how many stars the review gave:
+- critical: a food-safety or hygiene problem (off smell, spoiled, undercooked or raw when it should not be, a foreign object such as hair, illness), OR a failure of the restaurant's core or signature product for its type. Examples: fish that is not fresh or smells odd at a sushi restaurant; soggy, not-crispy fried chicken at a fried-chicken restaurant; coffee that is not hot at a cafe; dry or rubbery beef at a beef-soup restaurant. Think about what customers come to this kind of restaurant for, and treat a failure of that as critical even if only one person mentions it.
+- major: a real problem that is not critical. Examples: long waits, rude, slow or inattentive service, poor value, wrong orders, dirty tables or restrooms.
+- minor: personal preference or a small inconvenience. Examples: disliking one side dish, music volume, parking.
+
+How to write the plan:
+- Group related complaints into ONE issue (for example three different mentions of cold food are one issue). Use only evidence items with kind "complaint" for issues, and only items with kind "praise" for strengths.
+- Every issue and every strength must cite the ids of the evidence items that support it, in "evidence_ids". Never invent an id and never cite an item that does not support the point.
+- Every "action" must be specific and concrete for this restaurant type and operational: say what to check or change, when, and who does it (for example "Have the opening cook check every fish delivery for smell and colour before 11am and bin anything doubtful, and log it on a sheet the manager signs"). Generic advice such as "improve quality", "train staff" or "pay attention to customers" is not acceptable.
+- For strengths, "promote" must say how to use the strength to win customers, for example in a Google reply to reviews, the menu, signage, the website or social posts, and what to do to keep it consistent. Build promotion ideas from the reviewers' own words, and where a real fact such as a price, a dish name or opening hours would help, tell the owner to insert it themselves.
+- Actions stay specific and operational. Steps, timings, roles and checks the owner could adopt are suggestions, not facts about the restaurant, and are encouraged.
+- GROUNDING RULE: Never state a fact about this restaurant (a price, a menu item, a dish name, an amenity, opening hours, a location detail, a rating or a statistic) unless an evidence quote states it; if a recommendation needs such a fact, tell the owner to fill it in, for example "add your actual bowl price".
+- CONTEXT RULE: Read each quote in context, including sarcasm and comparisons; for example, "a $22 cup of flavored water" describing a soup is a complaint that the soup tastes watery and overpriced, not a complaint about a drink.
+- "title" is a short plain-language name for the issue or strength. "summary" is two or three sentences for the owner: the overall picture and the single most important thing to do.
+- "restaurant_type" is the restaurant type you used.
+- Do not add issues that have no supporting evidence. If there are no issues or no strengths, use an empty list.
+
+Reply with one JSON object only, no other text, no Markdown. It must look like:
+{{"restaurant_type": "<type>", "summary": "<text>", "issues": [{{"title": "<text>", "severity": "critical" or "major" or "minor", "category": "<one of the categories>", "action": "<specific action>", "evidence_ids": [<ids>]}}], "strengths": [{{"title": "<text>", "category": "<one of the categories>", "promote": "<how to promote it>", "evidence_ids": [<ids>]}}]}}"""
 
 _PROMPT = """You analyze one restaurant review. Find what the customer praises and what they complain about.
 
@@ -143,3 +237,27 @@ class ClaudeExtractor:
         reviews = "\n\n".join(f"[Review {i}]\n{t}" for i, t in enumerate(texts, 1))
         prompt = _BATCH_PROMPT.format(categories=", ".join(CATEGORIES), reviews=reviews)
         return parse_batch_response(self._ask(prompt, MAX_TOKENS_BATCH, "batch"), len(texts))
+
+    def plan(self, evidence: list[Evidence], restaurant_type: str | None) -> PlanDraft:
+        evidence = list(evidence)
+        if not evidence:
+            raise InputError("plan needs at least one evidence item")
+        given = restaurant_type.strip() if isinstance(restaurant_type, str) else ""
+        if given:
+            type_line = (
+                f"The restaurant type is: {given}. Treat this as the restaurant type "
+                "and judge severity and write actions for it."
+            )
+        else:
+            type_line = (
+                "The restaurant type is not given. Infer the type (cuisine and style, for example "
+                "sushi restaurant, fried chicken shop, cafe) from the quotes, and judge severity "
+                "and write actions for that type."
+            )
+        lines = "\n".join(f"{e.id} | {e.kind} | {e.category} | {e.quote}" for e in evidence)
+        prompt = _PLAN_PROMPT.format(
+            type_line=type_line, evidence=lines, categories=", ".join(CATEGORIES)
+        )
+        return parse_plan_response(
+            self._ask(prompt, MAX_TOKENS_PLAN, "plan"), len(evidence)
+        )

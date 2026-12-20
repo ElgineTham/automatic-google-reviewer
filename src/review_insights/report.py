@@ -6,7 +6,8 @@ from concurrent.futures import ThreadPoolExecutor, wait, FIRST_EXCEPTION
 
 from .errors import ExtractionError, InputError
 from .loader import sentiment_of
-from .models import CATEGORIES, CategoryStat, Report
+from .models import CATEGORIES, ActionPlan, CategoryStat, Evidence, Report
+from .plan import assemble_plan
 
 _MAX_QUOTES = 3
 
@@ -69,6 +70,8 @@ def build_report(
     restaurant_name: str = "Restaurant",
     batch_size: int = 30,
     concurrency: int = 4,
+    planner=None,
+    restaurant_type: str | None = None,
 ) -> Report:
     if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 3650:
         raise InputError(f"days must be an integer from 1 to 3650, got {days!r}")
@@ -108,6 +111,26 @@ def build_report(
                 stats.append(CategoryStat(cat, count, tuple(quotes)))
         return tuple(sorted(stats, key=lambda s: -s.count))  # stable: canonical order on ties
 
+    plan = None
+    if planner is not None:
+        evidence: list[Evidence] = []
+        review_of: list[int] = []
+        date_of: list[datetime.date] = []
+        for i, mentions in enumerate(mentions_by_review):
+            for m in mentions:
+                evidence.append(Evidence(len(evidence) + 1, m.kind, m.category, m.quote))
+                review_of.append(i)
+                date_of.append(included[i].date)
+        if evidence:
+            draft = planner.plan(evidence, restaurant_type)
+            plan = assemble_plan(draft, evidence, review_of, date_of, restaurant_type)
+        else:
+            given = restaurant_type.strip() if isinstance(restaurant_type, str) else ""
+            plan = ActionPlan(
+                given or "Unknown", "given" if given else "detected",
+                "Not enough review text to make recommendations.", (), (), (),
+            )
+
     total = len(included)
     average = round(sum(r.rating for r in included) / total, 2) if total else None
     return Report(
@@ -121,4 +144,5 @@ def build_report(
         average_rating=average,
         praise=aggregate("praise"),
         complaints=aggregate("complaint"),
+        plan=plan,
     )

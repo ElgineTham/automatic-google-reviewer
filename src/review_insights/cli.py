@@ -48,6 +48,8 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="reviews per Claude call, 1-100 (default: 30)")
     p.add_argument("--concurrency", type=int, default=4,
                    help="Claude calls in flight at once, 1-16 (default: 4)")
+    p.add_argument("--type", dest="restaurant_type", default=None,
+                   help='restaurant type, e.g. "sushi restaurant" (default: detected from reviews)')
     return p
 
 
@@ -61,12 +63,16 @@ def main(argv: list[str] | None = None, *, extractor=None) -> int:
     except SystemExit as exc:  # --help
         return exc.code if isinstance(exc.code, int) else 0
 
+    planner = None
     if extractor is None:
         try:
             extractor = ClaudeExtractor(model=args.model)
         except MissingAPIKeyError:
             print(f"Error: {NO_API_KEY_MESSAGE}", file=sys.stderr)
             return 3
+        planner = extractor
+    elif callable(getattr(extractor, "plan", None)):
+        planner = extractor
 
     try:
         reviews = load_reviews(args.csv_path)
@@ -79,6 +85,7 @@ def main(argv: list[str] | None = None, *, extractor=None) -> int:
         report = build_report(
             reviews, extractor, end_date=end_date, days=args.days, restaurant_name=args.name,
             batch_size=args.batch_size, concurrency=args.concurrency,
+            planner=planner, restaurant_type=args.restaurant_type,
         )
     except InputError as exc:
         print(f"Error: {exc}", file=sys.stderr)

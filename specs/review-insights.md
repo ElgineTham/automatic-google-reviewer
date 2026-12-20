@@ -225,6 +225,154 @@ These rules extend or override the contract above where stated.
 - AC-58: `batch_size` 0, 101, `2.5` or `True` → `InputError`, while 1 and 100 are accepted. `concurrency` 0, 17 or `True` → `InputError`, while 1 and 16 are accepted. Via the CLI, `--batch-size 0`, `--batch-size 101`, `--concurrency 0`, `--concurrency 17` and `--batch-size abc` each return `2` with stderr starting `Error:`.
 - AC-59: The CLI defaults are passed through: with a fake batch extractor and 31 eligible reviews, `main([...])` without the new flags produces chunks `[30, 1]`, and `--batch-size 10` produces `[10, 10, 10, 1]`.
 
+### Amendment 3: action plan (severity-aware recommendations)
+Goal: turn the report into advice an owner can act on. Show what to fix first, ranked by **severity** as well as frequency, with specific suggested actions backed by real review quotes, plus strengths to promote. The AI writes the wording and judges severity. **Our code** decides placement, counts reviews and picks quotes, so evidence can't be invented.
+
+**New data types** (frozen dataclasses, exported from top-level `review_insights`)
+- `Evidence(id: int, kind: str, category: str, quote: str)`: one mention sent to the planner. `id` is 1-based in the order sent.
+- `DraftIssue(title: str, severity: str, category: str, action: str, evidence_ids: tuple[int, ...])`: `severity` is one of `"critical"`, `"major"`, `"minor"`.
+- `DraftStrength(title: str, category: str, promote: str, evidence_ids: tuple[int, ...])`
+- `PlanDraft(restaurant_type: str, summary: str, issues: tuple[DraftIssue, ...], strengths: tuple[DraftStrength, ...])`
+- `Issue(title: str, severity: str, category: str, action: str, review_count: int, quotes: tuple[str, ...], tier: str)`: `tier` is `"priority"` or `"watch"`.
+- `Strength(title: str, category: str, promote: str, review_count: int, quotes: tuple[str, ...])`
+- `ActionPlan(restaurant_type: str, type_source: str, summary: str, priority: tuple[Issue, ...], watch: tuple[Issue, ...], strengths: tuple[Strength, ...])`: `type_source` is `"given"` or `"detected"`.
+- `Report` gains a last field, `plan: ActionPlan | None = None`. All existing fields and behavior are unchanged.
+
+**Severity definitions** (given to the AI in the prompt, and also the meaning used here)
+- `critical`: a food-safety or hygiene problem (off smell, spoiled, undercooked or raw when it shouldn't be, foreign object such as hair, illness), **or** a failure of the restaurant's core or signature product for its type. Examples: fish not fresh at a sushi restaurant, soggy fried chicken at a fried-chicken restaurant, coffee not hot at a café, dry or rubbery beef at a beef-soup restaurant.
+- `major`: a real problem that isn't critical. Examples: long waits, rude, slow or inattentive service, poor value, wrong orders, dirty tables or restrooms.
+- `minor`: personal preference or a small inconvenience. Examples: disliking one side dish, music volume, parking.
+
+**`parse_plan_response(raw: str, n: int) -> PlanDraft`** (pure function, exported)
+- Expects one JSON object: `{"restaurant_type": str, "summary": str, "issues": [ {"title", "severity", "category", "action", "evidence_ids": [int...]} ], "strengths": [ {"title", "category", "promote", "evidence_ids": [int...]} ]}`.
+- Fence and whitespace tolerance are the same as `parse_llm_response`.
+- Raises `ExtractionError` if: the JSON is invalid; the top level isn't an object; `restaurant_type` or `summary` is missing or not a string; `issues` or `strengths` is missing or not a list.
+- Strings are stripped.
+- An issue is dropped if: it isn't an object; `title` or `action` is missing, not a string, or empty; `severity` isn't exactly one of the three values; or it has no valid evidence id.
+- A strength is dropped if: it isn't an object; `title` or `promote` is missing, not a string, or empty; or it has no valid evidence id.
+- `category` not in `CATEGORIES` (or missing) → `"Other"`.
+- Valid evidence ids are `int`s (not `bool`) in `1..n`. Others are removed. Duplicate ids are removed, keeping the first occurrence.
+- Order of items is preserved.
+
+**`ClaudeExtractor.plan(evidence: list[Evidence], restaurant_type: str | None) -> PlanDraft`**
+- Makes exactly one Messages API call with `max_tokens=MAX_TOKENS_PLAN`, where `MAX_TOKENS_PLAN = 16000` is exported from `review_insights.extractor`.
+- The prompt must contain:
+  - every evidence `quote` with its `id` and `kind`
+  - the words `critical`, `major` and `minor` with the severity definitions above
+  - the list of `CATEGORIES`
+  - if `restaurant_type` is given, that exact text, with an instruction to treat it as the type; if not, an instruction to infer the type from the quotes
+  - an instruction that every action must be specific and concrete for this restaurant type
+  - an instruction to reply with the JSON object only
+- Cut-off (`stop_reason == "max_tokens"`) → `ExtractionError` containing `cut off`. SDK errors → `ExtractionError`.
+- Returns `parse_plan_response(reply, len(evidence))`.
+- `plan([], ...)` raises `InputError` without any API call.
+
+**`assemble_plan(draft: PlanDraft, evidence: list[Evidence], review_of: list[int], date_of: list[datetime.date], restaurant_type: str | None) -> ActionPlan`** (pure function, exported; does the code-side rules)
+- `review_of[i]` and `date_of[i]` give the review index and review date of `evidence[i]`. All three lists have equal length, otherwise `InputError`.
+- **Kind filtering:** an issue keeps only evidence ids whose `kind == "complaint"`, and a strength keeps only ids whose `kind == "praise"`. An item left with no ids is dropped.
+- `review_count` = number of **distinct** reviews among the item's remaining evidence.
+- `quotes`: up to 3, taken from the item's evidence ordered by review date (newest first; ties by evidence id ascending), at most one per review, with no duplicate strings.
+- **Tiering:**
+  1. Every `critical` issue → `priority`, whatever its count.
+  2. Every `major` issue with `review_count >= 2` → `priority`.
+  3. If priority now holds fewer than 5 issues, add `minor` issues with `review_count >= 2`, in sort order, until priority holds 5 or none are left.
+  4. Every other issue → `watch`: majors with count 1, all minors with count 1, and minors not added in step 3.
+- **Sorting** (priority and watch separately): severity (critical, major, minor), then `review_count` descending, then original draft order.
+- **Strengths:** sorted by `review_count` descending, then draft order.
+- `restaurant_type`: if the argument is a non-empty string after stripping, use it with `type_source="given"`. Otherwise use `draft.restaurant_type` (or `"Unknown"` if empty) with `type_source="detected"`.
+- `summary` = `draft.summary`.
+
+**`build_report(..., planner=None, restaurant_type: str | None = None)`** (new keyword-only parameters)
+- If `planner` is `None`, then `report.plan` is `None` and nothing else changes.
+- Otherwise, after extraction, `build_report` builds the evidence list:
+  - every mention from every included review (not only the 3 shown quotes)
+  - in review input order, then mention order within each review
+  - with category and kind as returned by extraction (after the existing mapping rules)
+  - ids `1..len`, and `review_of` / `date_of` filled in alongside
+- Then:
+  - If the evidence is empty: no planner call; `plan = ActionPlan(type, source, "Not enough review text to make recommendations.", (), (), ())`, with type and source decided as in `assemble_plan` (`"Unknown"` / `"detected"` when no type is given).
+  - Otherwise: call `planner.plan(evidence, restaurant_type)` exactly once and set `plan = assemble_plan(...)`.
+  - `ExtractionError` from the planner propagates, and no report is produced.
+
+**CLI**
+- New option `--type TEXT` (optional), forwarded as `restaurant_type`.
+- When `extractor` is `None`, the constructed `ClaudeExtractor` is also passed as the planner, so real runs always include a plan.
+- When an `extractor` is injected, it's used as the planner only if it has a callable `plan`; otherwise `planner=None`.
+- A planner `ExtractionError` → exit `4`, and no output file.
+
+**HTML** (only when `report.plan` is not `None`; otherwise the output is unchanged)
+- Placed **before** the existing praise and complaint category sections, in this order: summary, priority issues, watch list, strengths.
+- `id="summary-text"` contains the summary. `id="restaurant-type"` contains the type text and has `data-source="given"` or `"detected"`.
+- `id="priority-issues"` contains one element per priority issue; `id="watch-list"` contains one per watch issue.
+  - Each issue element has `class="issue"`, `data-tier`, `data-severity`, `data-category`, `data-count` (= `review_count`).
+  - Inside each issue element: an element with `class="issue-title"` (the title), one with `class="issue-action"` (the action), and the quotes as `<blockquote>` elements in order.
+  - Issue elements appear in tier order.
+- `id="strengths"` contains one element per strength, with `class="strength"`, `data-category` and `data-count`. Inside it: `class="strength-title"`, `class="strength-promote"` and `<blockquote>` quotes.
+- If `plan.priority` is empty, the page contains an element with `id="no-priority-message"`.
+- All plan text (written by the AI) is HTML-escaped. The no-script and no-external-resource rules still apply. Critical issues must be visually distinct, e.g. a red badge (not tested).
+
+**Acceptance criteria**
+- AC-60: `parse_plan_response` returns a `PlanDraft` from a valid object. It accepts a fenced reply.
+- AC-61: `parse_plan_response` raises `ExtractionError` for each of: `"not json"`, `"[]"`, a missing `summary`, and `issues` that isn't a list.
+- AC-62: `parse_plan_response` drops:
+  - an issue with severity `"urgent"`
+  - an issue with an empty title
+  - an issue with an empty action
+  - an issue whose only ids are `0`, `n+1`, `"2"` or `true`
+  - a strength with an empty `promote`
+
+  It also removes duplicate ids, keeping the first, and maps unknown category `"Parking"` to `"Other"`.
+- AC-63: With a fake SDK, `plan(evidence, None)`:
+  - makes exactly one call with `max_tokens=16000`
+  - has a prompt containing every quote, every id, `critical`, `major`, `minor` and every category name
+  - includes `"sushi restaurant"` in the prompt when called as `plan(evidence, "sushi restaurant")`
+
+  Also: `stop_reason="max_tokens"` → `ExtractionError` containing `cut off`; an SDK exception → `ExtractionError`; `plan([], None)` → `InputError` with no call; `MAX_TOKENS_PLAN == 16000`.
+- AC-64: **A single critical issue is a priority.** A critical issue backed by evidence from 1 review → `tier="priority"`, `review_count=1`.
+- AC-65: A major issue with 2 distinct reviews → priority. A major issue with 1 review → watch.
+- AC-66: **The minor fill rule.**
+  - With 1 critical, 2 majors (count ≥ 2) and minors with counts 4, 3, 2, 1: priority = critical, the 2 majors, then the minors with counts 4 and 3 (5 total). Watch = the minors with counts 2 and 1.
+  - With 5 or more critical/major priority issues, no minor issue is in priority.
+  - With 0 critical/major issues and minors with counts 3, 2, 2, 1, 1, 1: priority = the minors with counts 3, 2 and 2. Watch = the three minors with count 1.
+- AC-67: **Kind filtering and counting.**
+  - An issue citing only praise evidence is dropped. A strength citing only complaint evidence is dropped.
+  - Three evidence ids from the same review give `review_count == 1`.
+  - Quotes are at most 3, newest review first, one per review, with no duplicates.
+- AC-68: Priority is sorted critical → major → minor, then by count descending. Ties keep draft order.
+- AC-69: `assemble_plan(..., restaurant_type="  Fried chicken shop ")` gives type `"Fried chicken shop"` with source `"given"`. With `None` or `""`, it gives the draft's type with source `"detected"`, or `"Unknown"` if the draft type is empty.
+- AC-70: Mismatched lengths of `evidence`, `review_of` and `date_of` → `InputError`.
+- AC-71: `build_report` with a fake planner:
+  - The evidence passed contains every mention of every included non-empty review, in review order then mention order, with ids `1..n`. This includes more than 3 mentions in a category.
+  - The planner is called exactly once.
+  - `report.plan` equals `assemble_plan` applied to the draft.
+- AC-72: `build_report` with `planner=None` → `report.plan is None`, and every earlier AC still holds. With a planner but no mentions (e.g. all reviews empty-text) → no planner call; `plan.summary == "Not enough review text to make recommendations."`; empty tuples.
+- AC-73: A planner raising `ExtractionError` → `build_report` raises. Via `main` → exit 4 and no output file.
+- AC-74: CLI:
+  - `--type "sushi restaurant"` reaches the planner.
+  - With `extractor=None` and a fake SDK, the run makes extraction calls plus exactly one plan call, and the HTML contains `id="priority-issues"`.
+  - An injected extractor without `plan` → HTML without `id="priority-issues"`.
+- AC-75: HTML with a plan:
+  - `summary-text`, `restaurant-type` (with the right `data-source`), `priority-issues`, `watch-list` and `strengths` are present, in that document order, before the first `class="category"` element.
+  - Each issue and strength element has the correct data attributes, title, action or promote text, and blockquotes.
+  - An empty priority list → `id="no-priority-message"`.
+- AC-76: AI-written text containing `<script>alert(1)</script>` or `"onmouseover=` in the summary, title, action, promote or restaurant type is escaped. The output still has no `<script`.
+- AC-77: `render_html` on a report with `plan=None` is byte-for-byte identical to the output before Amendment 3 for the same report (existing render tests pass unchanged).
+
+### Amendment 4: grounded recommendations
+Goal: actions and promotion ideas must not state facts about the restaurant that no review supports, and complaints must be read in context. Actions stay just as specific.
+
+**Change to `ClaudeExtractor.plan`:** the prompt must contain these two sentences, each verbatim and in addition to everything Amendment 3 requires:
+- `GROUNDING RULE: Never state a fact about this restaurant (a price, a menu item, a dish name, an amenity, opening hours, a location detail, a rating or a statistic) unless an evidence quote states it; if a recommendation needs such a fact, tell the owner to fill it in, for example "add your actual bowl price".`
+- `CONTEXT RULE: Read each quote in context, including sarcasm and comparisons; for example, "a $22 cup of flavored water" describing a soup is a complaint that the soup tastes watery and overpriced, not a complaint about a drink.`
+
+It also keeps (or adds) an instruction that actions stay specific and operational. Steps, timings, roles and checks the owner could adopt are suggestions, not facts, and remain encouraged.
+
+Nothing else changes: the same signature, JSON schema, call count, `max_tokens`, errors and HTML.
+
+**Acceptance criteria**
+- AC-78: With a fake SDK, the prompt sent by `plan(evidence, None)` and by `plan(evidence, "sushi restaurant")` contains both sentences above verbatim (exact substring match).
+- AC-79: Every Amendment 3 criterion (AC-60 to AC-77) still holds.
+
 ## Out of scope
 - Importing from Google Takeout, the Google Business Profile API, the Places API, or the UC San Diego dataset (roadmap; would be separate converters to this CSV format).
 - Keyword-rule fallback or any analysis without an API key.

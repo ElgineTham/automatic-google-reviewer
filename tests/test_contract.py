@@ -52,7 +52,7 @@ def test_contract_dataclasses_frozen(obj):
 def test_contract_report_fields_and_frozen():
     names = [f.name for f in dataclasses.fields(Report)]
     assert names == ["restaurant_name", "period_start", "period_end", "total", "positive",
-                     "neutral", "negative", "average_rating", "praise", "complaints"]
+                     "neutral", "negative", "average_rating", "praise", "complaints", "plan"]  # Amendment 3: plan is last
     r = Report("n", dt.date(2026, 1, 1), dt.date(2026, 1, 2), 0, 0, 0, 0, None, (), ())
     with pytest.raises(dataclasses.FrozenInstanceError):
         r.total = 3

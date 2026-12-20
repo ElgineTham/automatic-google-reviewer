@@ -48,3 +48,67 @@ class Report:
     average_rating: float | None
     praise: tuple[CategoryStat, ...]
     complaints: tuple[CategoryStat, ...]
+    plan: "ActionPlan | None" = None
+
+
+@dataclass(frozen=True)
+class Evidence:
+    id: int
+    kind: str
+    category: str
+    quote: str
+
+
+@dataclass(frozen=True)
+class DraftIssue:
+    title: str
+    severity: str
+    category: str
+    action: str
+    evidence_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class DraftStrength:
+    title: str
+    category: str
+    promote: str
+    evidence_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class PlanDraft:
+    restaurant_type: str
+    summary: str
+    issues: tuple[DraftIssue, ...]
+    strengths: tuple[DraftStrength, ...]
+
+
+@dataclass(frozen=True)
+class Issue:
+    title: str
+    severity: str
+    category: str
+    action: str
+    review_count: int
+    quotes: tuple[str, ...]
+    tier: str
+
+
+@dataclass(frozen=True)
+class Strength:
+    title: str
+    category: str
+    promote: str
+    review_count: int
+    quotes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ActionPlan:
+    restaurant_type: str
+    type_source: str
+    summary: str
+    priority: tuple[Issue, ...]
+    watch: tuple[Issue, ...]
+    strengths: tuple[Strength, ...]
