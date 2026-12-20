@@ -80,7 +80,7 @@ def test_ac17_extract_default_model(sdk):
 def test_ac17_extract_prompt_has_text_and_categories(sdk):
     f = sdk()
     ClaudeExtractor(api_key="sk-test").extract("UNIQUE-REVIEW-TEXT-123")
-    strs = list(_strings(f.create_calls[0]))
+    strs = list(_strings(f.create_calls[0]["messages"]))
     assert any("UNIQUE-REVIEW-TEXT-123" in s for s in strs)
     for c in CATEGORIES:
         assert any(c in s for s in strs), c

@@ -373,6 +373,53 @@ Nothing else changes: the same signature, JSON schema, call count, `max_tokens`,
 - AC-78: With a fake SDK, the prompt sent by `plan(evidence, None)` and by `plan(evidence, "sushi restaurant")` contains both sentences above verbatim (exact substring match).
 - AC-79: Every Amendment 3 criterion (AC-60 to AC-77) still holds.
 
+### Amendment 5: structured outputs (guaranteed-valid JSON)
+Goal: stop real reports failing with "LLM reply is not valid JSON". Each Claude call now sends a JSON schema through the API's structured outputs feature, so the reply always follows that schema. Supported by `claude-haiku-5-5`; per Claude's docs it is "always valid: no JSON parsing errors". Everything else (prompts, parsing rules, counts, HTML, CLI) is unchanged.
+
+**New exported constants** in `review_insights.extractor`: `EXTRACT_SCHEMA`, `BATCH_SCHEMA`, `PLAN_SCHEMA`. Each is a plain `dict` and must equal exactly:
+- `EXTRACT_SCHEMA`
+  ```json
+  {"type":"object","properties":{"mentions":{"type":"array","items":{"type":"object","properties":{"category":{"type":"string","enum":["Food","Service","Wait time","Price/Value","Cleanliness","Atmosphere","Other"]},"kind":{"type":"string","enum":["praise","complaint"]},"quote":{"type":"string"}},"required":["category","kind","quote"],"additionalProperties":false}}},"required":["mentions"],"additionalProperties":false}
+  ```
+- `BATCH_SCHEMA`: the same as `EXTRACT_SCHEMA`, except each mention item also has `"id":{"type":"integer"}`. In the item, `properties` order is `id, category, kind, quote` and `required` is `["id","category","kind","quote"]`.
+- `PLAN_SCHEMA`
+  ```json
+  {"type":"object","properties":{"restaurant_type":{"type":"string"},"summary":{"type":"string"},"issues":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"severity":{"type":"string","enum":["critical","major","minor"]},"category":{"type":"string","enum":["Food","Service","Wait time","Price/Value","Cleanliness","Atmosphere","Other"]},"action":{"type":"string"},"evidence_ids":{"type":"array","items":{"type":"integer"}}},"required":["title","severity","category","action","evidence_ids"],"additionalProperties":false}},"strengths":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"category":{"type":"string","enum":["Food","Service","Wait time","Price/Value","Cleanliness","Atmosphere","Other"]},"promote":{"type":"string"},"evidence_ids":{"type":"array","items":{"type":"integer"}}},"required":["title","category","promote","evidence_ids"],"additionalProperties":false}}},"required":["restaurant_type","summary","issues","strengths"],"additionalProperties":false}
+  ```
+  The category enum lists `CATEGORIES` in order.
+
+**API calls.** Every `client.messages.create(...)` call made by `ClaudeExtractor` adds the keyword argument `output_config={"format": {"type": "json_schema", "schema": <schema>}}`. All existing arguments (`model`, `max_tokens`, `messages`) stay as they are.
+- `extract` uses `EXTRACT_SCHEMA`.
+- `extract_batch` uses `BATCH_SCHEMA`.
+- `plan` uses `PLAN_SCHEMA`.
+
+The prompts may also describe the new object shape. They must still meet every earlier prompt requirement, including the verbatim Amendment 4 sentences.
+
+**Reading replies.** Reply text is joined from text blocks as before. The cut-off check still applies.
+- **New:** `stop_reason == "refusal"` raises `ExtractionError` containing `refused`.
+- `extract` and `extract_batch` accept **either** of these:
+  - (a) an object whose `mentions` value is a list: the list is passed on as the array; or
+  - (b) a bare JSON array, the old format, still accepted for compatibility.
+
+  After the same fence and whitespace tolerance as `parse_llm_response`, the array is handled exactly as before: `parse_llm_response` / `parse_batch_response` semantics, including every drop and mapping rule.
+- An object without a list-valued `mentions` key, or any other top-level value, raises `ExtractionError`.
+- `parse_llm_response`, `parse_batch_response` and `parse_plan_response` themselves are unchanged.
+- `plan` is unchanged apart from the schema argument.
+
+**Out of scope here:** retries, a different model, and changing parsing tolerance. The code still validates and drops bad items as before (defense in depth).
+
+**Acceptance criteria**
+- AC-80: `EXTRACT_SCHEMA`, `BATCH_SCHEMA` and `PLAN_SCHEMA` equal the dicts above exactly. Every object in them has `"additionalProperties": false`, and lists every property in `required`.
+- AC-81: With a fake SDK:
+  - `extract`, `extract_batch` and `plan` each pass `output_config={"format":{"type":"json_schema","schema":X}}`, with X being their schema.
+  - `model`, `max_tokens` (`MAX_TOKENS`, `MAX_TOKENS_BATCH`, `MAX_TOKENS_PLAN`) and `messages` are still passed.
+  - Exactly one call per method, as before.
+- AC-82: `extract` given the reply `{"mentions":[{"category":"Food","kind":"praise","quote":"good soup"}]}` → `[Mention("Food","praise","good soup")]`. The bare array `[{"category":"Food","kind":"praise","quote":"good soup"}]` gives the same result.
+- AC-83: `extract_batch(["a","b"])` given `{"mentions":[{"id":2,"category":"Service","kind":"complaint","quote":"slow"}]}` → `[[], [Mention("Service","complaint","slow")]]`. The bare-array form gives the same result.
+- AC-84: `{"items":[]}`, `{"mentions":"x"}`, `5` or `"not json"` as an `extract` or `extract_batch` reply → `ExtractionError`. `{"mentions":[]}` → `[]` (extract) or `[[],[]]` (batch of 2).
+- AC-85: `stop_reason="refusal"` on any of the three methods → `ExtractionError` containing `refused`. `stop_reason="max_tokens"` still gives `cut off`.
+- AC-86: Every earlier criterion (AC-1 to AC-79) still holds, and all existing tests pass unchanged. Tests that assert the exact `create` kwargs may be updated only to allow the added `output_config`.
+
 ## Out of scope
 - Importing from Google Takeout, the Google Business Profile API, the Places API, or the UC San Diego dataset (roadmap; would be separate converters to this CSV format).
 - Keyword-rule fallback or any analysis without an API key.

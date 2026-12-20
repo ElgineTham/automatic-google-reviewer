@@ -175,8 +175,9 @@ def test_ac51_one_call_with_params_and_prompt(sdk):
     assert kw["model"] == "my-model"
     blob = repr(kw)
     assert "a soup" in blob and "b noodles" in blob
+    msg_blob = repr(kw["messages"])
     for c in CATEGORIES:
-        assert c in blob
+        assert c in msg_blob
     assert "1" in blob and "2" in blob
 
 

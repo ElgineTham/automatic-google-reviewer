@@ -16,6 +16,71 @@ MAX_TOKENS_BATCH = 16000
 MAX_TOKENS_PLAN = 16000
 _MAX_BATCH_TEXTS = 100
 
+def _mention_item(with_id: bool) -> dict:
+    props: dict = {}
+    if with_id:
+        props["id"] = {"type": "integer"}
+    props["category"] = _category_enum()
+    props["kind"] = {"type": "string", "enum": ["praise", "complaint"]}
+    props["quote"] = {"type": "string"}
+    return {
+        "type": "object",
+        "properties": props,
+        "required": list(props),
+        "additionalProperties": False,
+    }
+
+
+def _mentions_schema(with_id: bool) -> dict:
+    return {
+        "type": "object",
+        "properties": {"mentions": {"type": "array", "items": _mention_item(with_id)}},
+        "required": ["mentions"],
+        "additionalProperties": False,
+    }
+
+
+def _evidence_list(properties: dict) -> dict:
+    return {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": properties,
+            "required": list(properties),
+            "additionalProperties": False,
+        },
+    }
+
+
+def _category_enum() -> dict:
+    return {"type": "string", "enum": list(CATEGORIES)}
+
+
+EXTRACT_SCHEMA: dict = _mentions_schema(False)
+BATCH_SCHEMA: dict = _mentions_schema(True)
+PLAN_SCHEMA: dict = {
+    "type": "object",
+    "properties": {
+        "restaurant_type": {"type": "string"},
+        "summary": {"type": "string"},
+        "issues": _evidence_list({
+            "title": {"type": "string"},
+            "severity": {"type": "string", "enum": ["critical", "major", "minor"]},
+            "category": _category_enum(),
+            "action": {"type": "string"},
+            "evidence_ids": {"type": "array", "items": {"type": "integer"}},
+        }),
+        "strengths": _evidence_list({
+            "title": {"type": "string"},
+            "category": _category_enum(),
+            "promote": {"type": "string"},
+            "evidence_ids": {"type": "array", "items": {"type": "integer"}},
+        }),
+    },
+    "required": ["restaurant_type", "summary", "issues", "strengths"],
+    "additionalProperties": False,
+}
+
 _FENCE_RE = re.compile(r"^```[A-Za-z0-9_-]*[ \t]*\n?(.*?)\n?[ \t]*```$", re.DOTALL)
 
 
@@ -36,6 +101,18 @@ def _load_array(raw: str) -> list:
     if not isinstance(data, list):
         raise ExtractionError("LLM reply is not a JSON array")
     return data
+
+
+def _unwrap_mentions(raw: str) -> str:
+    """Accept {"mentions": [...]} or a bare array; return the array as JSON text."""
+    data = _load_json(raw)
+    if isinstance(data, dict):
+        data = data.get("mentions")
+        if not isinstance(data, list):
+            raise ExtractionError('LLM reply has no "mentions" list')
+    elif not isinstance(data, list):
+        raise ExtractionError("LLM reply is not a JSON object or array")
+    return json.dumps(data)
 
 
 def _mention_of(item) -> Mention | None:
@@ -163,13 +240,14 @@ _PROMPT = """You analyze one restaurant review. Find what the customer praises a
 
 Categories (use exactly these names): {categories}
 
-Reply with a JSON array only, no other text. Each element must look like:
+Reply with one JSON object only, no other text. Its "mentions" value is a JSON array whose elements each look like:
 {{"category": "<one of the categories>", "kind": "praise" or "complaint", "quote": "<short excerpt copied from the review>"}}
+So the reply looks like {{"mentions": [ ... ]}}.
 
 Rules:
 - Judge each mention by its own tone, not by the star rating; a happy review can contain a complaint.
 - Keep each quote short and copy it from the review text.
-- If there is nothing to report, reply with [].
+- If there is nothing to report, reply with {{"mentions": []}}.
 
 Review:
 {review}"""
@@ -178,14 +256,15 @@ _BATCH_PROMPT = """You analyze several restaurant reviews. For each review, find
 
 Categories (use exactly these names): {categories}
 
-Reply with a JSON array only, no other text. Each element must look like:
+Reply with one JSON object only, no other text. Its "mentions" value is a JSON array whose elements each look like:
 {{"id": <review number>, "category": "<one of the categories>", "kind": "praise" or "complaint", "quote": "<short excerpt copied from that review>"}}
+So the reply looks like {{"mentions": [ ... ]}}.
 
 Rules:
 - "id" is the number of the review the mention comes from; one review may have several elements.
 - Judge each mention by its own tone, not by the star rating; a happy review can contain a complaint.
 - Keep each quote short and copy it from that review's text.
-- Reviews with nothing to report get no elements. If there is nothing at all, reply with [].
+- Reviews with nothing to report get no elements. If there is nothing at all, reply with {{"mentions": []}}.
 
 Reviews:
 {reviews}"""
@@ -201,7 +280,7 @@ class ClaudeExtractor:
         self._api_key = key
         self._model = model
 
-    def _ask(self, prompt: str, max_tokens: int, what: str) -> str:
+    def _ask(self, prompt: str, max_tokens: int, what: str, schema: dict) -> str:
         """One Messages API call; returns the reply text. Thread-safe: a client per call."""
         try:
             import anthropic  # lazy: keeps import and __init__ free of network/SDK needs
@@ -211,6 +290,7 @@ class ClaudeExtractor:
                 model=self._model,
                 max_tokens=max_tokens,
                 messages=[{"role": "user", "content": prompt}],
+                output_config={"format": {"type": "json_schema", "schema": schema}},
             )
             stop_reason = getattr(message, "stop_reason", None)
             reply = "".join(
@@ -218,6 +298,8 @@ class ClaudeExtractor:
             )
         except Exception as exc:
             raise ExtractionError(f"Claude request failed: {exc}") from exc
+        if stop_reason == "refusal":
+            raise ExtractionError(f"Claude refused to process the {what}")
         if stop_reason == "max_tokens":
             raise ExtractionError(
                 f"Claude's reply was cut off before it finished (the {what} may be too long)"
@@ -226,7 +308,8 @@ class ClaudeExtractor:
 
     def extract(self, text: str) -> list[Mention]:
         prompt = _PROMPT.format(categories=", ".join(CATEGORIES), review=text)
-        return parse_llm_response(self._ask(prompt, MAX_TOKENS, "review"))
+        reply = self._ask(prompt, MAX_TOKENS, "review", EXTRACT_SCHEMA)
+        return parse_llm_response(_unwrap_mentions(reply))
 
     def extract_batch(self, texts: list[str]) -> list[list[Mention]]:
         texts = list(texts)
@@ -236,7 +319,8 @@ class ClaudeExtractor:
             return []
         reviews = "\n\n".join(f"[Review {i}]\n{t}" for i, t in enumerate(texts, 1))
         prompt = _BATCH_PROMPT.format(categories=", ".join(CATEGORIES), reviews=reviews)
-        return parse_batch_response(self._ask(prompt, MAX_TOKENS_BATCH, "batch"), len(texts))
+        reply = self._ask(prompt, MAX_TOKENS_BATCH, "batch", BATCH_SCHEMA)
+        return parse_batch_response(_unwrap_mentions(reply), len(texts))
 
     def plan(self, evidence: list[Evidence], restaurant_type: str | None) -> PlanDraft:
         evidence = list(evidence)
@@ -259,5 +343,5 @@ class ClaudeExtractor:
             type_line=type_line, evidence=lines, categories=", ".join(CATEGORIES)
         )
         return parse_plan_response(
-            self._ask(prompt, MAX_TOKENS_PLAN, "plan"), len(evidence)
+            self._ask(prompt, MAX_TOKENS_PLAN, "plan", PLAN_SCHEMA), len(evidence)
         )
