@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "review-insights"
+version = "0.1.0"
+description = "Turn a CSV of restaurant reviews into an HTML report of what customers praise and complain about."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["anthropic"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

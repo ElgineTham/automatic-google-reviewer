@@ -1,1 +1,116 @@
-# automatic-google-reviewer
+# Review Insights for restaurants
+
+Review Insights reads a restaurant's customer reviews from a CSV file and writes one HTML report. The report shows how many reviews are positive, neutral and negative. It also shows what customers praise and what they complain about, grouped by topic, with example quotes.
+
+**Who it is for:** owners and managers of small and medium restaurants who have too many reviews to read each week and want to know what to keep doing and what to fix.
+
+**What it does not do:** it only reads and analyzes reviews. It never writes, posts or replies to reviews.
+
+## Status
+
+Demo v1. You give it a CSV file, and it gives you an HTML file. An AI model (Claude, through the Anthropic API) is required. Without an API key the tool stops with a clear error. There is no keyword-based fallback.
+
+## Install
+
+You need Python 3.11 or newer.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+This installs the `review_insights` package, its one runtime dependency (`anthropic`), and the developer tools.
+
+## Set your API key
+
+Get an API key from the Anthropic Console and put it in an environment variable:
+
+```bash
+export ANTHROPIC_API_KEY="your-key-here"
+```
+
+If the variable is missing or empty, the tool prints `Error: No API key found. Set the ANTHROPIC_API_KEY environment variable.` and exits with code 3, before it reads your CSV.
+
+## Run it on the sample
+
+`examples/sample_reviews.csv` holds about 100 fictional reviews for a made-up restaurant, spread over roughly 80 days ending on 2026-12-19. It includes a recurring complaint about long waits, so the report has something to show.
+
+```bash
+python -m review_insights examples/sample_reviews.csv \
+  --name "Harbor Lane Noodle House" --end-date 2026-12-19
+```
+
+This analyzes the default 30-day window (2026-11-20 to 2026-12-19, about 35 reviews) and writes `report.html` in the current folder. Open it in any browser. To cover the whole sample, add `--days 90`.
+
+### Options
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `csv_path` (required) | none | CSV file to read |
+| `--out PATH` | `report.html` | Where to write the report (overwritten if it exists) |
+| `--name NAME` | `Restaurant` | Restaurant name shown in the report |
+| `--end-date YYYY-MM-DD` | today | Last day of the period |
+| `--days N` | `30` | Period length in days, 1 to 3650 |
+| `--model MODEL` | `claude-haiku-5-5` | Claude model used for the analysis |
+
+Exit codes: `0` success, `2` bad arguments or bad CSV, `3` no API key, `4` the AI call failed or its reply could not be read. On any non-zero exit the output file is not created or changed.
+
+## CSV format
+
+The first row is a header with the columns `date`, `rating` and `text`. Column order does not matter and extra columns are ignored. The file must be UTF-8.
+
+```csv
+date,rating,text
+2026-11-02,5,"Great pho, friendly staff"
+2026-11-05,2,Waited 45 minutes
+2026-11-07,4,
+```
+
+- `date`: `YYYY-MM-DD`.
+- `rating`: a whole number from 1 to 5.
+- `text`: any text, may be empty. Wrap text that contains commas or line breaks in double quotes.
+
+A bad date or rating stops the run with an error that names the data row, for example `row 3`. Reviews with empty text still count toward the totals but are not sent to the AI.
+
+## What the report contains
+
+- Restaurant name and the period covered (both dates included).
+- Number of reviews: total, positive (4 to 5 stars), neutral (3 stars), negative (1 to 2 stars), and the average rating.
+- **Praise** and **complaints**, each grouped into fixed categories, sorted by how many reviews mention them. Each category shows up to three recent example quotes.
+- A count means the number of different reviews that mention the topic. A 5-star review can still contain a complaint, and it is counted as one.
+
+The report is a single HTML file. It has no scripts and loads nothing from the internet, so you can email it or open it offline.
+
+### Fixed categories
+
+Food, Service, Wait time, Price/Value, Cleanliness, Atmosphere, Other.
+
+Anything the AI cannot place in one of the first six goes under Other.
+
+## Privacy
+
+The text of each review in the chosen period is sent to Anthropic's API for analysis. Reviewer names are not needed and not used; the CSV format has no field for them. Do not put personal data in the `text` column. Reviews outside the chosen period are never sent.
+
+## Real-data example (optional, local only)
+
+A real-data example for JangAn Sullungtang (Bellevue) may be collected locally into `data/jangan/reviews.csv`. That file is git-ignored because it is other people's content, so it is not in this repository. If you have it, run:
+
+```bash
+python -m review_insights data/jangan/reviews.csv --name "JangAn Sullungtang" --days 3650
+```
+
+Dates in that dataset are approximate (public review pages often show only relative dates such as "3 months ago"), so do not read short-period results from it as exact.
+
+## For developers and AI agents
+
+- Package: `src/review_insights/` (src layout). Entry point: `python -m review_insights`.
+- Public API, all importable from `review_insights`: `Review`, `Mention`, `CategoryStat`, `Report`, `InputError`, `MissingAPIKeyError`, `ExtractionError`, `CATEGORIES`, `load_reviews`, `sentiment_of`, `parse_llm_response`, `ClaudeExtractor`, `build_report`, `render_html`, `main`.
+- Any object with `extract(text: str) -> list[Mention]` can replace `ClaudeExtractor`, which is how tests run without network access.
+- The `anthropic` SDK is imported only when `ClaudeExtractor.extract` runs.
+- Specification: `specs/review-insights.md`. Run the tests with `pytest tests/`.
+
+## Roadmap
+
+- Import reviews from Google Takeout exports and the Google Business Profile API, as converters that produce the CSV format above.
+- Scheduled reports (for example a weekly report).
