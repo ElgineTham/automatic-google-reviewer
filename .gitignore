@@ -5,3 +5,7 @@ report.html
 
 # Real review data is other people's content: never commit it.
 data/jangan/reviews.csv
+
+# Web app
+frontend/node_modules/
+frontend/dist/

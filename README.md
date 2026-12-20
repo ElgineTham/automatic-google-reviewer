@@ -146,6 +146,26 @@ python -m review_insights reviews.csv --name "My Restaurant"
 - The `anthropic` SDK is imported only when `ClaudeExtractor.extract` runs.
 - Specification: `specs/review-insights.md`. Run the tests with `pytest tests/`.
 
+## Web app (local)
+
+A small website on your own computer: upload a review file (CSV, JSON, JSON Lines or Excel), enter the restaurant name, click "Generate report", and read the report in the page. Past reports are saved in a local SQLite database (`data/app/app.db`) and can be reopened. Uploaded files are not kept.
+
+It needs `ANTHROPIC_API_KEY` set (see above), because the report is written by Claude. Without it, "Generate report" shows a clear error. You also need Node.js to build the page.
+
+Install the web dependencies once (`pip install -e ".[dev]"` does this), then:
+
+```bash
+cd frontend && npm install && npm run build && cd ..
+export ANTHROPIC_API_KEY="your-key-here"
+.venv/bin/python -m review_insights.web
+```
+
+Open http://127.0.0.1:8000. The server only listens on `127.0.0.1`, so it is not reachable from other devices. Options: `--db PATH` (default `data/app/app.db`), `--port INT` (default `8000`), `--frontend PATH` (default `frontend/dist`).
+
+**Development mode:** run the server as above in one terminal, then `cd frontend && npm run dev` in another and open http://localhost:5173. Vite proxies `/api` to the server on port 8000.
+
+Specification: `specs/web-report-app.md`.
+
 ## Roadmap
 
 - Import reviews from Google Takeout exports and the Google Business Profile API, as converters that produce the CSV format above.

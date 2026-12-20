@@ -1,0 +1,271 @@
+:root {
+  --ink: #17302b;
+  --muted: #5d6f6a;
+  --paper: #f3f6f4;
+  --card: #ffffff;
+  --line: #d5dfdb;
+  --accent: #0f6b5a;
+  --accent-dark: #0a4f42;
+  --saffron: #f0b429;
+  --bad: #a3321f;
+  --bad-bg: #fbeae6;
+  --ok: #1d7a4a;
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 16px/1.55 "Avenir Next", "Segoe UI", system-ui, sans-serif;
+}
+
+.page {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 1.5rem 1rem 4rem;
+}
+
+.masthead {
+  padding: 1rem 0 1.5rem;
+  border-bottom: 4px solid var(--saffron);
+  margin-bottom: 1.5rem;
+}
+
+.masthead h1 {
+  margin: 0 0 0.4rem;
+  font: 700 2.1rem/1.1 Georgia, "Times New Roman", serif;
+  letter-spacing: -0.01em;
+}
+
+.masthead p {
+  margin: 0;
+  max-width: 52ch;
+  color: var(--muted);
+}
+
+.panel {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 1.25rem;
+  margin-bottom: 1.25rem;
+}
+
+h2 {
+  margin: 0 0 1rem;
+  font-size: 1.15rem;
+}
+
+.form {
+  display: grid;
+  gap: 1rem;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+}
+
+.field {
+  display: grid;
+  gap: 0.3rem;
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+
+.field small {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+input[type="text"],
+input[type="number"],
+input[type="date"],
+input[type="file"] {
+  width: 100%;
+  padding: 0.6rem 0.7rem;
+  font: inherit;
+  font-weight: 400;
+  color: var(--ink);
+  background: #fff;
+  border: 1px solid #aebdb8;
+  border-radius: 6px;
+}
+
+input:focus-visible,
+button:focus-visible,
+a:focus-visible {
+  outline: 3px solid var(--saffron);
+  outline-offset: 2px;
+}
+
+button.primary {
+  justify-self: start;
+  padding: 0.75rem 1.5rem;
+  font: inherit;
+  font-weight: 700;
+  color: #fff;
+  background: var(--accent);
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+button.primary:hover:not(:disabled) {
+  background: var(--accent-dark);
+}
+
+button.primary:disabled {
+  background: #8fa8a1;
+  cursor: not-allowed;
+}
+
+.error {
+  margin: 0;
+  padding: 0.65rem 0.8rem;
+  color: var(--bad);
+  background: var(--bad-bg);
+  border-left: 4px solid var(--bad);
+  border-radius: 4px;
+}
+
+.summary {
+  margin: 0 0 0.4rem;
+  color: var(--muted);
+}
+
+.status {
+  margin: 0;
+  font-weight: 700;
+  font-size: 1.1rem;
+}
+
+.status-running {
+  color: var(--accent);
+}
+
+.status-done {
+  color: var(--ok);
+}
+
+.status-failed {
+  color: var(--bad);
+}
+
+.status-running::after {
+  content: "";
+  display: inline-block;
+  width: 0.7em;
+  height: 0.7em;
+  margin-left: 0.5em;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.viewer-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+}
+
+.viewer-head a {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.viewer iframe {
+  width: 100%;
+  height: 75vh;
+  min-height: 420px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+}
+
+.muted {
+  margin: 0;
+  color: var(--muted);
+}
+
+.history {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.history-item {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 0.75rem;
+  align-items: baseline;
+  width: 100%;
+  padding: 0.7rem 0.8rem;
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.history-item.active {
+  border-color: var(--accent);
+  box-shadow: inset 4px 0 0 var(--accent);
+}
+
+.h-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.h-date,
+.h-status {
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.h-status.status-done {
+  color: var(--ok);
+}
+
+.h-status.status-failed {
+  color: var(--bad);
+}
+
+@media (max-width: 520px) {
+  .row {
+    grid-template-columns: 1fr;
+  }
+
+  .history-item {
+    grid-template-columns: 1fr auto;
+  }
+
+  .h-name {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-running::after {
+    animation: none;
+  }
+}
