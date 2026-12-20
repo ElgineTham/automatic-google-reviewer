@@ -176,12 +176,61 @@ Invocation: `python -m review_insights <csv_path> [--out PATH] [--name NAME] [--
 - AC-46: Via `main(..., extractor=None)` with a fake SDK that returns `stop_reason="max_tokens"`, the exit code is `4`, stderr starts with `Error:` and contains `cut off`, and no output file is created.
 - AC-47: A reply split across two text content blocks (e.g. `'[{"category":"Food",'` and `'"kind":"praise","quote":"good"}]'`) is joined and parsed into one Mention.
 
+### Amendment 2: batched, parallel extraction (decided by the user after a batch-size experiment)
+These rules extend or override the contract above where stated.
+
+**Contract additions**
+- `parse_batch_response(raw: str, n: int) -> list[list[Mention]]` is a new pure function, exported from the top-level `review_insights`. It parses a reply for a batch of `n` reviews, whose ids are `1..n`.
+  - Expected reply: a JSON array of `{"id": <int>, "category": ..., "kind": ..., "quote": ...}`.
+  - Fence and whitespace tolerance, and the category / kind / quote / non-object / missing-field rules, are identical to `parse_llm_response`.
+  - Additionally, an element is dropped if `id` is not an `int` (a `bool` doesn't count as an int) or is outside `1..n`.
+  - Returns a list of length `n`. Item `i` (0-based) holds the mentions with `id == i+1`, in reply order. A review with no elements gets `[]`.
+  - Raises `ExtractionError` for invalid JSON or a non-array top level.
+- `ClaudeExtractor.extract_batch(texts: list[str]) -> list[list[Mention]]` sends **one** Messages API call for all `texts`:
+  - The prompt lists `CATEGORIES`, asks for the JSON array above, and contains each text with its id (`1..len(texts)`).
+  - It passes `max_tokens=MAX_TOKENS_BATCH`, where `MAX_TOKENS_BATCH = 16000` is exported from `review_insights.extractor`.
+  - Reply text is joined from text blocks as in Amendment 1. `stop_reason == "max_tokens"` → `ExtractionError` containing `cut off`. SDK exceptions are wrapped in `ExtractionError`.
+  - Returns `parse_batch_response(reply, len(texts))`.
+  - `extract_batch([])` returns `[]` without any API call. More than 100 texts → `InputError`.
+- `build_report(..., batch_size: int = 30, concurrency: int = 4)` gains two new keyword-only parameters. `batch_size` must be an int in 1..100 and `concurrency` an int in 1..16, else `InputError` (`bool` is rejected).
+  - **Batch mode:** used when the extractor has a callable attribute `extract_batch`.
+    - The included non-empty-text reviews, in input order, are split into consecutive chunks of `batch_size`. The last chunk may be smaller.
+    - `extract_batch(chunk_texts)` is called once per chunk, with at most `concurrency` calls in flight at the same time (a thread pool).
+    - `extract` is never called in batch mode.
+    - Results are mapped back to their reviews by position, so the `Report` is identical regardless of which chunk finishes first. Aggregation rules are unchanged.
+    - If `extract_batch` returns a list whose length differs from its chunk length, `build_report` raises `ExtractionError`.
+    - If any chunk raises `ExtractionError`, `build_report` raises `ExtractionError` and no report is produced. Calls that haven't started yet may be skipped.
+  - **Single mode:** used when the extractor has no `extract_batch`. Behavior is exactly as before: `extract(text)` is called once per included non-empty review. `concurrency` applies here too, with results again mapped by position.
+- CLI: two new options, `--batch-size N` (default 30) and `--concurrency N` (default 4). They are forwarded to `build_report`. Values that aren't integers or are out of range → `Error: <message>` on stderr, return `2`, and no output file.
+  - Updated invocation: `python -m review_insights <csv_path> [--out PATH] [--name NAME] [--end-date YYYY-MM-DD] [--days N] [--model MODEL] [--batch-size N] [--concurrency N]`.
+
+**Acceptance criteria**
+- AC-48: `parse_batch_response('[{"id":2,"category":"Food","kind":"praise","quote":"good soup"},{"id":1,"category":"Service","kind":"complaint","quote":"slow"},{"id":2,"category":"Wait time","kind":"complaint","quote":"long line"}]', 3)` returns `[[Mention("Service","complaint","slow")], [Mention("Food","praise","good soup"), Mention("Wait time","complaint","long line")], []]`.
+- AC-49: Elements with `id` 0, 4 (when n=3), `"1"`, `1.0`, `true` or a missing `id` are dropped. Unknown category → `"Other"`. Invalid kind or empty quote → dropped. A fenced reply is accepted.
+- AC-50: `parse_batch_response("not json", 2)` and `parse_batch_response('{"id":1}', 2)` raise `ExtractionError`. `parse_batch_response("[]", 2)` returns `[[], []]`.
+- AC-51: With a fake `anthropic` SDK:
+  - `extract_batch(["a soup", "b noodles"])` makes exactly one `create` call with `max_tokens=16000` and the given model. The prompt contains both texts, the ids `1` and `2`, and every name in `CATEGORIES`.
+  - A reply mapped by id is returned per review.
+  - `stop_reason="max_tokens"` → `ExtractionError` containing `cut off`.
+  - An SDK exception → `ExtractionError`.
+  - `extract_batch([])` → `[]` with no `create` call.
+  - 101 texts → `InputError`.
+  - `MAX_TOKENS_BATCH == 16000`.
+- AC-52: With a fake batch extractor, 65 included non-empty reviews plus 3 empty-text reviews, and `batch_size=30`: `extract_batch` is called with chunk sizes `[30, 30, 5]`, whose texts concatenated in chunk order equal the non-empty review texts in input order. `extract` is never called. Totals still count all 68 reviews.
+- AC-53: A fake batch extractor that sleeps a random amount per call (seeded) gives a `Report` equal to the one from the same inputs with `concurrency=1`, for `concurrency` 1, 4 and 16.
+- AC-54: With `concurrency=4`, the maximum number of simultaneous in-flight `extract_batch` calls observed by a thread-safe fake is ≥ 2 and ≤ 4 (given ≥ 4 chunks and calls that each take at least 50 ms). With `concurrency=1` it is exactly 1.
+- AC-55: An extractor with only `extract` keeps the old behavior: `extract` is called once per included non-empty review, and AC-6 / AC-33 still hold.
+- AC-56: If any chunk raises `ExtractionError`, `build_report` raises `ExtractionError`. Via `main(..., extractor=fake)` that means exit `4` and no output file.
+- AC-57: A fake `extract_batch` that returns the wrong number of lists → `ExtractionError`.
+- AC-58: `batch_size` 0, 101, `2.5` or `True` → `InputError`, while 1 and 100 are accepted. `concurrency` 0, 17 or `True` → `InputError`, while 1 and 16 are accepted. Via the CLI, `--batch-size 0`, `--batch-size 101`, `--concurrency 0`, `--concurrency 17` and `--batch-size abc` each return `2` with stderr starting `Error:`.
+- AC-59: The CLI defaults are passed through: with a fake batch extractor and 31 eligible reviews, `main([...])` without the new flags produces chunks `[30, 1]`, and `--batch-size 10` produces `[10, 10, 10, 1]`.
+
 ## Out of scope
 - Importing from Google Takeout, the Google Business Profile API, the Places API, or the UC San Diego dataset (roadmap; would be separate converters to this CSV format).
 - Keyword-rule fallback or any analysis without an API key.
 - Scheduling, email delivery, PDF, a web server or dashboard, user accounts, multiple restaurants per run.
 - Trends over time / comparing periods.
 - Languages other than what the LLM handles naturally; no translation step.
-- Retries, rate limiting, batching or caching of LLM calls.
+- Retries, rate limiting or caching of LLM calls. The asynchronous Message Batches API is also out of scope. (In-prompt batching and parallel calls were added in Amendment 2.)
 - Reviewer names or any personal data (the CSV format has no such field).
 - Writing, posting or replying to reviews.

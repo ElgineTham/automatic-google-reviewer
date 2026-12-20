@@ -44,6 +44,10 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="last day of the period, YYYY-MM-DD (default: today)")
     p.add_argument("--days", type=int, default=30, help="period length in days (default: 30)")
     p.add_argument("--model", default=DEFAULT_MODEL, help=f"Claude model (default: {DEFAULT_MODEL})")
+    p.add_argument("--batch-size", type=int, default=30,
+                   help="reviews per Claude call, 1-100 (default: 30)")
+    p.add_argument("--concurrency", type=int, default=4,
+                   help="Claude calls in flight at once, 1-16 (default: 4)")
     return p
 
 
@@ -73,7 +77,8 @@ def main(argv: list[str] | None = None, *, extractor=None) -> int:
     end_date = args.end_date or datetime.date.today()
     try:
         report = build_report(
-            reviews, extractor, end_date=end_date, days=args.days, restaurant_name=args.name
+            reviews, extractor, end_date=end_date, days=args.days, restaurant_name=args.name,
+            batch_size=args.batch_size, concurrency=args.concurrency,
         )
     except InputError as exc:
         print(f"Error: {exc}", file=sys.stderr)

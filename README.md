@@ -53,6 +53,10 @@ This analyzes the default 30-day window (2026-11-20 to 2026-12-19, about 35 revi
 | `--end-date YYYY-MM-DD` | today | Last day of the period |
 | `--days N` | `30` | Period length in days, 1 to 3650 |
 | `--model MODEL` | `claude-haiku-5-5` | Claude model used for the analysis |
+| `--batch-size N` | `30` | Reviews sent to Claude per call, 1 to 100 |
+| `--concurrency N` | `4` | Claude calls running at the same time, 1 to 16 |
+
+Reviews are sent in batches (30 per call by default) and several calls run in parallel (4 by default). This means far fewer calls, so the run is cheaper and faster, and in a test 30 per call kept quality close to one review per call. The report is the same whatever order the calls finish in. If any call fails, the run stops with exit code `4` and no report is written.
 
 Exit codes: `0` success, `2` bad arguments or bad CSV, `3` no API key, `4` the AI call failed or its reply could not be read. On any non-zero exit the output file is not created or changed.
 
