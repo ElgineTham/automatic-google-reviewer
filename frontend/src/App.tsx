@@ -61,6 +61,404 @@ interface AccountRequest {
   decided_at: string | null;
 }
 
+interface SavedReview {
+  id: number;
+  date: string;
+  rating: number;
+  text: string;
+  draft: string | null;
+  drafted_at: string | null;
+}
+
+type WriteResult = "ok" | "fail" | "lost";
+
+interface ItemHandle {
+  needsDraft: () => boolean;
+  write: () => Promise<WriteResult>;
+}
+
+function ReplyItem({
+  review,
+  onLost,
+  locked,
+  register,
+  onEmptyChange,
+}: {
+  review: SavedReview;
+  onLost: () => void;
+  locked: boolean;
+  register: (id: number, handle: ItemHandle | null) => void;
+  onEmptyChange: (id: number, empty: boolean) => void;
+}) {
+  const [draft, setDraft] = useState(review.draft ?? "");
+  const [hasDraft, setHasDraft] = useState(review.draft !== null && review.draft !== "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [copyStatus, setCopyStatus] = useState("");
+  const mounted = useRef(true);
+  const draftRef = useRef(draft);
+  const busyRef = useRef(false);
+  draftRef.current = draft;
+  const writeRef = useRef<() => Promise<WriteResult>>(async () => "fail");
+
+  useEffect(() => {
+    mounted.current = true;
+    register(review.id, {
+      needsDraft: () => draftRef.current.trim() === "",
+      write: () => writeRef.current(),
+    });
+    return () => {
+      mounted.current = false;
+      register(review.id, null);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [review.id]);
+
+  const isEmpty = draft.trim() === "";
+  useEffect(() => {
+    onEmptyChange(review.id, isEmpty);
+  }, [review.id, isEmpty, onEmptyChange]);
+
+  async function write(): Promise<WriteResult> {
+    if (busyRef.current) return "fail";
+    busyRef.current = true;
+    setBusy(true);
+    setError("");
+    setCopyStatus("");
+    try {
+      const res = await fetch(`/api/reviews/${review.id}/draft`, { method: "POST" });
+      const body = await readJson(res);
+      if (!mounted.current) return res.status === 401 ? "lost" : "fail";
+      if (res.status === 401) {
+        onLost();
+        return "lost";
+      }
+      if (res.ok && body && typeof body === "object" && typeof (body as SavedReview).draft === "string") {
+        setDraft((body as SavedReview).draft as string);
+        setHasDraft(true);
+        return "ok";
+      }
+      setError(res.ok ? GENERIC_ERROR : errorText(body));
+      return "fail";
+    } catch {
+      if (mounted.current) setError(GENERIC_ERROR);
+      return "fail";
+    } finally {
+      busyRef.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+  writeRef.current = write;
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(draft);
+      if (mounted.current) setCopyStatus("Copied!");
+    } catch {
+      if (mounted.current) setCopyStatus("Copy failed. Select the text and copy it manually.");
+    }
+  }
+
+  return (
+    <li className="reply-item" data-testid="reply-item">
+      <p className="muted">
+        <span>{review.date}</span> <span>{`${review.rating}/5`}</span>
+      </p>
+      <p>{review.text}</p>
+      <textarea
+        data-testid="draft-text"
+        rows={5}
+        value={draft}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          setCopyStatus("");
+        }}
+      />
+      {error && (
+        <p className="error" role="alert" data-testid="draft-error">
+          {error}
+        </p>
+      )}
+      <div className="row">
+        <button type="button" data-testid="draft-button" disabled={busy || locked} onClick={() => void write()}>
+          {busy ? "Writing…" : hasDraft ? "New draft" : "Draft reply"}
+        </button>
+        <button
+          type="button"
+          data-testid="copy-button"
+          disabled={draft === ""}
+          onClick={() => void copy()}
+        >
+          Copy
+        </button>
+        {copyStatus && (
+          <span className="muted" data-testid="copy-status">
+            {copyStatus}
+          </span>
+        )}
+      </div>
+    </li>
+  );
+}
+
+function RepliesPanel({
+  reportId,
+  onClose,
+  onLost,
+}: {
+  reportId: number;
+  onClose: () => void;
+  onLost: () => void;
+}) {
+  const [data, setData] = useState<{ available: boolean; reviews: SavedReview[] } | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const handles = useRef(new Map<number, ItemHandle>());
+  const [emptyMap, setEmptyMap] = useState<Record<number, boolean>>({});
+  const [running, setRunning] = useState(false);
+  const [progress, setProgress] = useState({ done: 0, total: 0 });
+  const [runStatus, setRunStatus] = useState("");
+  const panelAlive = useRef(true);
+
+  useEffect(() => {
+    panelAlive.current = true;
+    return () => {
+      panelAlive.current = false;
+    };
+  }, []);
+
+  const register = useCallback((id: number, handle: ItemHandle | null) => {
+    if (handle) handles.current.set(id, handle);
+    else handles.current.delete(id);
+  }, []);
+
+  const onEmptyChange = useCallback((id: number, empty: boolean) => {
+    setEmptyMap((m) => (m[id] === empty ? m : { ...m, [id]: empty }));
+  }, []);
+
+  const anyNeeds = data !== null && data.reviews.some((r) => emptyMap[r.id] ?? true);
+
+  async function draftAll() {
+    if (running || data === null) return;
+    const ids = data.reviews.map((r) => r.id).filter((id) => handles.current.get(id)?.needsDraft());
+    if (ids.length === 0) return;
+    const total = ids.length;
+    let next = 0;
+    let done = 0;
+    let ok = 0;
+    let stopped = false;
+    setRunning(true);
+    setRunStatus("");
+    setProgress({ done: 0, total });
+    async function worker() {
+      while (!stopped && panelAlive.current && next < total) {
+        const id = ids[next++];
+        const h = handles.current.get(id);
+        if (!h) {
+          done++;
+          continue;
+        }
+        const result = await h.write();
+        done++;
+        if (result === "ok") ok++;
+        if (result === "lost") stopped = true;
+        if (panelAlive.current) setProgress({ done, total });
+      }
+    }
+    await Promise.all([worker(), worker(), worker()]);
+    if (!panelAlive.current) return;
+    setRunning(false);
+    if (!stopped) setRunStatus(`Drafted ${ok} of ${total}.`);
+  }
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const res = await fetch(`/api/reports/${reportId}/negative-reviews`);
+        const body = await readJson(res);
+        if (!alive) return;
+        if (res.status === 401) {
+          onLost();
+          return;
+        }
+        if (res.ok && body && typeof body === "object" && Array.isArray((body as { reviews: unknown }).reviews)) {
+          setData(body as { available: boolean; reviews: SavedReview[] });
+        } else {
+          setLoadError(errorText(body));
+        }
+      } catch {
+        if (alive) setLoadError(GENERIC_ERROR);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [reportId, onLost]);
+
+  return (
+    <section className="panel" data-testid="replies-panel">
+      <div className="viewer-head">
+        <h2>Reply drafts</h2>
+        <button type="button" data-testid="close-replies" onClick={onClose}>
+          Back to report
+        </button>
+      </div>
+      {loadError && <p className="error">{loadError}</p>}
+      {data !== null && !data.available && (
+        <p className="muted" data-testid="replies-unavailable">
+          Reply drafts aren't available for reports made before this feature. Generate a new report to use them.
+        </p>
+      )}
+      {data !== null && data.available && data.reviews.length === 0 && (
+        <p className="muted">No negative reviews in this report.</p>
+      )}
+      {data !== null && data.available && data.reviews.length > 0 && (
+        <>
+          <div className="row">
+            <button
+              type="button"
+              data-testid="draft-all-button"
+              disabled={running || !anyNeeds}
+              onClick={() => void draftAll()}
+            >
+              {running ? `Drafting… (${progress.done}/${progress.total})` : "Draft all"}
+            </button>
+            {runStatus && (
+              <span className="muted" data-testid="draft-all-status">
+                {runStatus}
+              </span>
+            )}
+          </div>
+          <ul className="replies">
+            {data.reviews.map((r) => (
+              <ReplyItem
+                key={r.id}
+                review={r}
+                onLost={onLost}
+                locked={running}
+                register={register}
+                onEmptyChange={onEmptyChange}
+              />
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}
+
+function SettingsPanel({ onClose, onLost }: { onClose: () => void; onLost: () => void }) {
+  const [tone, setTone] = useState("warm");
+  const [signOff, setSignOff] = useState("");
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const res = await fetch("/api/settings");
+        const body = await readJson(res);
+        if (!alive) return;
+        if (res.status === 401) {
+          onLost();
+          return;
+        }
+        if (res.ok && body && typeof body === "object") {
+          const b = body as { reply_tone?: unknown; reply_sign_off?: unknown };
+          if (typeof b.reply_tone === "string") setTone(b.reply_tone);
+          if (typeof b.reply_sign_off === "string") setSignOff(b.reply_sign_off);
+        } else {
+          setError(errorText(body));
+        }
+      } catch {
+        if (alive) setError(GENERIC_ERROR);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [onLost]);
+
+  async function save() {
+    if (busy) return;
+    setBusy(true);
+    setSaved(false);
+    setError("");
+    try {
+      const res = await fetch("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reply_tone: tone, reply_sign_off: signOff }),
+      });
+      if (res.status === 401) {
+        onLost();
+        return;
+      }
+      if (res.ok) setSaved(true);
+      else setError(errorText(await readJson(res)));
+    } catch {
+      setError(GENERIC_ERROR);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="panel" data-testid="settings-panel">
+      <div className="viewer-head">
+        <h2>Reply settings</h2>
+        <button type="button" data-testid="close-settings" onClick={onClose}>
+          Close
+        </button>
+      </div>
+      <div className="form">
+        <label className="field">
+          <span>Tone</span>
+          <select
+            data-testid="tone-select"
+            value={tone}
+            onChange={(e) => setTone(e.target.value)}
+          >
+            <option value="warm">Warm</option>
+            <option value="professional">Professional</option>
+            <option value="casual">Casual</option>
+          </select>
+        </label>
+        <label className="field">
+          <span>Sign-off</span>
+          <input
+            data-testid="sign-off-input"
+            type="text"
+            value={signOff}
+            onChange={(e) => setSignOff(e.target.value)}
+          />
+        </label>
+        {error && (
+          <p className="error" role="alert" data-testid="settings-error">
+            {error}
+          </p>
+        )}
+        {saved && (
+          <p className="summary" data-testid="settings-saved">
+            Saved.
+          </p>
+        )}
+        <button
+          type="button"
+          className="primary"
+          data-testid="save-settings-button"
+          disabled={busy}
+          onClick={() => void save()}
+        >
+          Save
+        </button>
+      </div>
+    </section>
+  );
+}
+
 function ReportPage({ user, onLost }: { user: User; onLost: () => void }) {
   const [file, setFile] = useState<File | null>(null);
   const [name, setName] = useState(user.business_name ?? "");
@@ -74,6 +472,7 @@ function ReportPage({ user, onLost }: { user: User; onLost: () => void }) {
   const [viewId, setViewId] = useState<number | null>(null);
   const [history, setHistory] = useState<Report[] | null>(null);
   const [historyError, setHistoryError] = useState(false);
+  const [repliesOpen, setRepliesOpen] = useState(false);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -82,6 +481,10 @@ function ReportPage({ user, onLost }: { user: User; onLost: () => void }) {
       mounted.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    setRepliesOpen(false);
+  }, [viewId]);
 
   const loadHistory = useCallback(async () => {
     try {
@@ -285,10 +688,17 @@ function ReportPage({ user, onLost }: { user: User; onLost: () => void }) {
         </section>
       )}
 
-      {viewId !== null && (
+      {viewId !== null && repliesOpen && (
+        <RepliesPanel reportId={viewId} onClose={() => setRepliesOpen(false)} onLost={onLost} />
+      )}
+
+      {viewId !== null && !repliesOpen && (
         <section className="panel viewer">
           <div className="viewer-head">
             <h2>Report</h2>
+            <button type="button" data-testid="replies-button" onClick={() => setRepliesOpen(true)}>
+              Reply drafts
+            </button>
             <a
               data-testid="open-report-link"
               href={htmlUrl(viewId)}
@@ -698,6 +1108,7 @@ export default function App() {
   const [user, setUser] = useState<User | null | undefined>(undefined);
   const [adminOpen, setAdminOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -719,6 +1130,7 @@ export default function App() {
 
   const onLost = useCallback(() => {
     setAdminOpen(false);
+    setSettingsOpen(false);
     setUser(null);
   }, []);
 
@@ -757,10 +1169,16 @@ export default function App() {
                 Approval requests
               </button>
             )}
+            <button type="button" data-testid="settings-button" onClick={() => setSettingsOpen(true)}>
+              Reply settings
+            </button>
             <button type="button" data-testid="logout-button" onClick={() => void logout()}>
               Log out
             </button>
           </div>
+          {settingsOpen && (
+            <SettingsPanel onClose={() => setSettingsOpen(false)} onLost={onLost} />
+          )}
           {adminOpen && user.role === "admin" ? (
             <AdminPanel onBack={() => setAdminOpen(false)} onLost={onLost} />
           ) : (

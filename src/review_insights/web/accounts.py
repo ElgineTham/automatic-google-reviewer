@@ -51,8 +51,21 @@ CREATE TABLE IF NOT EXISTS sessions (
     user_id INTEGER NOT NULL,
     created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS saved_reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_id INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    rating INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    draft TEXT,
+    drafted_at TEXT
+);
+CREATE TABLE IF NOT EXISTS user_settings (
+    user_id INTEGER PRIMARY KEY,
+    reply_tone TEXT NOT NULL,
+    reply_sign_off TEXT NOT NULL
+);
 """
-
 
 def connect(path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(path), timeout=30)
@@ -68,6 +81,8 @@ def init_schema(path) -> None:
         cols = [r["name"] for r in conn.execute("PRAGMA table_info(reports)")]
         if "owner_id" not in cols:
             conn.execute("ALTER TABLE reports ADD COLUMN owner_id INTEGER")
+        if "reviews_saved" not in cols:
+            conn.execute("ALTER TABLE reports ADD COLUMN reviews_saved INTEGER NOT NULL DEFAULT 0")
         conn.commit()
     finally:
         conn.close()

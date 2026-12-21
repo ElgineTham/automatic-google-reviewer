@@ -22,7 +22,7 @@ from starlette.datastructures import UploadFile
 from . import accounts
 from ..convert import convert_file
 from ..errors import ExtractionError, InputError, MissingAPIKeyError, NO_API_KEY_MESSAGE
-from ..extractor import ClaudeExtractor
+from ..extractor import REPLY_TONES, ClaudeExtractor
 from ..render import render_html
 from ..report import build_report
 
@@ -89,6 +89,19 @@ class _Store:
             conn.execute(
                 "UPDATE reports SET status=?, error=?, html=?, finished_at=? WHERE id=?",
                 (status, error, html, _now(), report_id),
+            )
+
+    def finish_done(self, report_id: int, html: str, negatives) -> None:
+        """Mark a report done and save its in-period negative reviews in one transaction."""
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE reports SET status='done', error=NULL, html=?, finished_at=?, "
+                "reviews_saved=1 WHERE id=?",
+                (html, _now(), report_id),
+            )
+            conn.executemany(
+                "INSERT INTO saved_reviews (report_id, date, rating, text) VALUES (?, ?, ?, ?)",
+                [(report_id, r.date.isoformat(), r.rating, r.text) for r in negatives],
             )
 
     def get(self, report_id: int, owner_id: int) -> dict | None:
@@ -243,7 +256,11 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
                     planner=planner, restaurant_type=rtype,
                 )
                 html = render_html(report)
-                store.finish(report_id, "done", None, html)
+                start = end_date - datetime.timedelta(days=days - 1)
+                negatives = [r for r in reviews if start <= r.date <= end_date and r.rating <= 2
+                             and r.text.strip()]  # star-only reviews are never saved
+                negatives.sort(key=lambda r: r.date, reverse=True)  # stable: ties keep file order
+                store.finish_done(report_id, html, negatives)
             except ExtractionError as exc:
                 store.finish(report_id, "failed", str(exc), None)
             except InputError as exc:
@@ -581,6 +598,127 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
         if row["status"] != "done" or row["html"] is None:
             return _error(409, "Report is not ready.")
         return HTMLResponse(row["html"], media_type="text/html; charset=utf-8")
+
+    def saved_object(row) -> dict:
+        return {"id": row["id"], "date": row["date"], "rating": row["rating"], "text": row["text"],
+                "draft": row["draft"], "drafted_at": row["drafted_at"]}
+
+    def get_settings(conn, user) -> dict:
+        row = conn.execute("SELECT * FROM user_settings WHERE user_id=?", (user["id"],)).fetchone()
+        if row is not None:
+            return {"reply_tone": row["reply_tone"], "reply_sign_off": row["reply_sign_off"]}
+        return {"reply_tone": "warm", "reply_sign_off": user["business_name"] or "The team"}
+
+    def read_settings(user) -> dict:
+        conn = db()
+        try:
+            return get_settings(conn, user)
+        finally:
+            conn.close()
+
+    def write_settings(user, tone: str, sign_off: str) -> dict:
+        conn = db()
+        try:
+            conn.execute(
+                "INSERT INTO user_settings (user_id, reply_tone, reply_sign_off) VALUES (?, ?, ?) "
+                "ON CONFLICT(user_id) DO UPDATE SET reply_tone=excluded.reply_tone, "
+                "reply_sign_off=excluded.reply_sign_off",
+                (user["id"], tone, sign_off),
+            )
+            conn.commit()
+            return {"reply_tone": tone, "reply_sign_off": sign_off}
+        finally:
+            conn.close()
+
+    def negative_reviews(rid, user):
+        conn = db()
+        try:
+            rep = None
+            if rid is not None:
+                rep = conn.execute("SELECT status, reviews_saved FROM reports WHERE id=? AND owner_id=?",
+                                   (rid, user["id"])).fetchone()
+            if rep is None:
+                return _error(404, NOT_FOUND_MESSAGE)
+            if rep["status"] != "done":
+                return _error(409, "Report is not ready.")
+            if not rep["reviews_saved"]:
+                return {"available": False, "reviews": []}
+            rows = conn.execute("SELECT * FROM saved_reviews WHERE report_id=? ORDER BY date DESC, id ASC",
+                                (rid,)).fetchall()
+            return {"available": True, "reviews": [saved_object(r) for r in rows]}
+        finally:
+            conn.close()
+
+    def draft_review(review_id, user):
+        conn = db()
+        try:
+            row = None
+            if review_id is not None:
+                row = conn.execute(
+                    "SELECT s.*, r.restaurant_name FROM saved_reviews s JOIN reports r ON r.id = s.report_id "
+                    "WHERE s.id=? AND r.owner_id=?", (review_id, user["id"])).fetchone()
+            if row is None:
+                return _error(404, "Review not found.")
+            settings = get_settings(conn, user)
+        finally:
+            conn.close()
+        try:
+            extractor = factory()
+        except MissingAPIKeyError:
+            return _error(503, NO_API_KEY_MESSAGE)
+        try:
+            draft = extractor.reply(row["text"], row["rating"], business_name=row["restaurant_name"],
+                                    tone=settings["reply_tone"], sign_off=settings["reply_sign_off"])
+        except ExtractionError:
+            return _error(502, "Couldn't write a reply draft. Please try again.")
+        except Exception:
+            return _error(500, "Unexpected error while writing the reply draft.")
+        drafted_at = accounts.fmt_time(clock())
+        conn = db()
+        try:
+            conn.execute("UPDATE saved_reviews SET draft=?, drafted_at=? WHERE id=?",
+                         (draft, drafted_at, row["id"]))
+            conn.commit()
+            return saved_object(conn.execute("SELECT * FROM saved_reviews WHERE id=?",
+                                             (row["id"],)).fetchone())
+        finally:
+            conn.close()
+
+    @app.get("/api/reports/{report_id}/negative-reviews")
+    async def get_negative_reviews(request: Request, report_id: str):
+        user = await run_in_threadpool(session_user, request)
+        if user is None:
+            return not_logged_in()
+        return await run_in_threadpool(negative_reviews, parse_id(report_id), user)
+
+    @app.get("/api/settings")
+    async def get_user_settings(request: Request):
+        user = await run_in_threadpool(session_user, request)
+        if user is None:
+            return not_logged_in()
+        return await run_in_threadpool(read_settings, user)
+
+    @app.put("/api/settings")
+    async def put_user_settings(request: Request):
+        user = await run_in_threadpool(session_user, request)
+        if user is None:
+            return not_logged_in()
+        body = await json_body(request)
+        tone = body.get("reply_tone")
+        if not isinstance(tone, str) or tone not in REPLY_TONES:
+            return _error(400, "reply_tone must be warm, professional or casual.")
+        sign_off = body.get("reply_sign_off")
+        sign_off = sign_off.strip() if isinstance(sign_off, str) else ""
+        if not 1 <= len(sign_off) <= 60:
+            return _error(400, "Enter a sign-off (1-60 characters).")
+        return await run_in_threadpool(write_settings, user, tone, sign_off)
+
+    @app.post("/api/reviews/{review_id}/draft")
+    async def draft_endpoint(request: Request, review_id: str):
+        user = await run_in_threadpool(session_user, request)
+        if user is None:
+            return not_logged_in()
+        return await run_in_threadpool(draft_review, parse_id(review_id), user)
 
     root = Path(frontend_dir).resolve() if frontend_dir is not None else None
     if root is not None and (root / "index.html").is_file():

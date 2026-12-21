@@ -194,6 +194,10 @@ The web app needs a login. Restaurant owners open the **Sign up** tab and enter 
 
 Both commands accept `--db PATH` (default `data/app/app.db`). Passwords are stored as scrypt hashes. Sessions last 30 days. After 5 wrong passwords for one email within 15 minutes, that email is locked for 15 minutes. Specification: `specs/web-accounts.md`.
 
+### Reply drafts
+
+Open a finished report and click **Reply drafts** to see its negative reviews (1 and 2 stars from the report period). Click **Draft reply** on any of them and Claude writes a short reply in the review's language, using your tone and sign-off. Edit the text if you like, then click **Copy** and paste it into Google yourself. **Draft all** writes a draft for every review that has no text yet (it never overwrites existing or typed text), three at a time. Nothing is ever posted for you. Set the tone (warm, professional or casual) and the sign-off under **Reply settings**; the sign-off starts as your business name. Reports made before this feature have no saved reviews, so generate a new report to use it. Specification: `specs/reply-drafts.md`.
+
 ## Roadmap
 
 Not built yet:
