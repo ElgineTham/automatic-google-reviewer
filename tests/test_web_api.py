@@ -1,5 +1,6 @@
 """Web report app backend (AC-1 .. AC-22, contract). Black-box, fake extractors only."""
 import datetime as dt
+import getpass
 import io
 import json
 import re
@@ -15,7 +16,12 @@ from fastapi.testclient import TestClient  # noqa: E402
 from review_insights import (  # noqa: E402
     DraftIssue, ExtractionError, InputError, MissingAPIKeyError, Mention, PlanDraft,
 )
+from review_insights.web import admin as web_admin  # noqa: E402
 from review_insights.web import create_app  # noqa: E402
+
+# Milestone 2 (AC-35): every request below is made as a logged-in, approved owner.
+ADMIN_EMAIL, ADMIN_PW = "admin@example.com", "admin pass 1"
+OWNER_EMAIL, OWNER_PW = "owner@example.com", "owner pass 123"
 
 BUSY_MSG = "A report is already being generated. Try again when it finishes."
 NAME_MSG = "Enter the restaurant name (1-100 characters)."
@@ -143,9 +149,29 @@ def db(tmp_path):
     return tmp_path / "app.db"
 
 
+def login_as_owner(app, db_path, monkeypatch):
+    """Create an admin (CLI), sign up an owner, approve it and log the owner in. Idempotent per db."""
+    monkeypatch.setattr(getpass, "getpass", lambda prompt="", stream=None: ADMIN_PW)
+    web_admin.main(["create-admin", "--email", ADMIN_EMAIL, "--db", str(db_path)])  # exit 2 if it exists
+    adm = TestClient(app)
+    r = adm.post("/api/auth/login", json={"email": ADMIN_EMAIL, "password": ADMIN_PW})
+    assert r.status_code == 200, r.text
+    r = TestClient(app).post("/api/auth/signup", json={
+        "email": OWNER_EMAIL, "password": OWNER_PW,
+        "business_name": "Owner Biz", "business_address": "1 Main St"})
+    assert r.status_code in (201, 409), r.text
+    for q in adm.get("/api/admin/requests").json():
+        if q["email"] == OWNER_EMAIL:
+            assert adm.post(f"/api/admin/requests/{q['id']}/approve").status_code == 200
+    owner = TestClient(app)
+    r = owner.post("/api/auth/login", json={"email": OWNER_EMAIL, "password": OWNER_PW})
+    assert r.status_code == 200, r.text
+    return owner
+
+
 @pytest.fixture
-def make(db):
-    """make(extractor=None, inline=True, **kw) -> (client, factory_calls)"""
+def make(db, monkeypatch):
+    """make(extractor=None, inline=True, **kw) -> (logged-in owner client, factory_calls)"""
     clients = []
 
     def _make(extractor=None, inline=True, factory=None, db_path=None, **kw):
@@ -158,7 +184,7 @@ def make(db):
 
         app = create_app(db_path or db, extractor_factory=factory or default_factory,
                          run_jobs_inline=inline, **kw)
-        c = TestClient(app)
+        c = login_as_owner(app, db_path or db, monkeypatch)
         clients.append(c)
         return c, calls
 
@@ -188,9 +214,9 @@ def test_contract_create_app_creates_db_file(db, make):
     assert db.exists()
 
 
-def test_contract_create_app_default_factory_signature(db):
+def test_contract_create_app_default_factory_signature(db, monkeypatch):
     app = create_app(db)  # default args work
-    c = TestClient(app)
+    c = login_as_owner(app, db, monkeypatch)
     assert c.get("/api/reports").json() == []
 
 
@@ -637,8 +663,8 @@ def test_ac14_missing_key_from_factory(make):
     assert n_reports(c) == 0
 
 
-def test_ac14_default_factory_without_env_key(db):
-    c = TestClient(create_app(db, run_jobs_inline=True))
+def test_ac14_default_factory_without_env_key(db, monkeypatch):
+    c = login_as_owner(create_app(db, run_jobs_inline=True), db, monkeypatch)
     r = submit(c, end_date="2026-12-19")
     assert_error(r, 503, KEY_MSG)
     assert n_reports(c) == 0

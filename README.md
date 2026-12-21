@@ -1,6 +1,6 @@
 # Review Insights for restaurants
 
-Review Insights reads a restaurant's customer reviews from a CSV file and writes one HTML report. The report shows how many reviews are positive, neutral and negative. It also shows what customers praise and what they complain about, grouped by topic, with example quotes.
+Review Insights reads a restaurant's customer reviews and writes one HTML report. You can run it from the command line on a CSV file, or use the local web app. The report shows how many reviews are positive, neutral and negative. It also shows what customers praise and what they complain about, grouped by topic, with example quotes.
 
 **Who it is for:** owners and managers of small and medium restaurants who have too many reviews to read each week and want to know what to keep doing and what to fix.
 
@@ -8,7 +8,13 @@ Review Insights reads a restaurant's customer reviews from a CSV file and writes
 
 ## Status
 
-Demo v1. You give it a CSV file, and it gives you an HTML file. An AI model (Claude, through the Anthropic API) is required. Without an API key the tool stops with a clear error. There is no keyword-based fallback.
+What exists now:
+
+- A command-line tool that turns a CSV file into an HTML report, with a severity-ranked action plan.
+- A converter that turns JSON, JSON Lines, Excel and CSV review exports into that CSV.
+- A local web app with accounts and admin approval. It runs on your own computer only and is not hosted online.
+
+An AI model (Claude, through the Anthropic API) is required. Without an API key the tool stops with a clear error. There is no keyword-based fallback.
 
 ## Install
 
@@ -142,9 +148,11 @@ python -m review_insights reviews.csv --name "My Restaurant"
 - Package: `src/review_insights/` (src layout). Entry point: `python -m review_insights`.
 - Public API, all importable from `review_insights`: `Review`, `Mention`, `CategoryStat`, `Report`, `InputError`, `MissingAPIKeyError`, `ExtractionError`, `CATEGORIES`, `load_reviews`, `sentiment_of`, `parse_llm_response`, `parse_batch_response`, `parse_plan_response`, `assemble_plan`, `ClaudeExtractor`, `build_report`, `render_html`, `main`.
 - The plan types are `Evidence`, `DraftIssue`, `DraftStrength`, `PlanDraft`, `Issue`, `Strength` and `ActionPlan`; `Report.plan` is `None` unless `build_report` gets a `planner` (any object with `plan(evidence, restaurant_type) -> PlanDraft`).
-- Any object with `extract(text: str) -> list[Mention]` can replace `ClaudeExtractor`, which is how tests run without network access.
-- The `anthropic` SDK is imported only when `ClaudeExtractor.extract` runs.
-- Specification: `specs/review-insights.md`. Run the tests with `pytest tests/`.
+- `ClaudeExtractor` has `extract(text)`, `extract_batch(texts)` and `plan(evidence, restaurant_type)`. Any object with the same methods can replace it, which is how tests run without network access.
+- Every Claude call uses structured outputs: a JSON schema is sent through `output_config`, so replies are always valid JSON. The schemas are `EXTRACT_SCHEMA`, `BATCH_SCHEMA` and `PLAN_SCHEMA` in `review_insights.extractor`.
+- The `anthropic` SDK is imported only when a Claude call is made.
+- Specifications in `specs/`: `review-insights.md` (CLI report and action plan), `review-converter.md`, `web-report-app.md` and `web-accounts.md`.
+- Tests: `.venv/bin/python -m pytest tests/ -q` for Python, and `cd frontend && npm test` for the frontend.
 
 ## Web app (local)
 
@@ -166,7 +174,33 @@ Open http://127.0.0.1:8000. The server only listens on `127.0.0.1`, so it is not
 
 Specification: `specs/web-report-app.md`.
 
+### Accounts and approval
+
+The web app needs a login. Restaurant owners open the **Sign up** tab and enter an email, a password (8-128 characters), the business name and the business address, then click **Request approval**. An admin reviews each request before the owner can log in. Each owner sees only their own reports. Reports created before accounts existed are hidden. Nothing is emailed: owners find out by trying to log in.
+
+1. Create an admin once, in the terminal (the password is typed at a hidden prompt, never as an argument):
+
+   ```bash
+   .venv/bin/python -m review_insights.web.admin create-admin --email you@example.com
+   ```
+
+2. Log in as the admin and click **Approval requests**. **Approve** a request, or type a reason and click **Reject**. A rejected owner sees the reason when they try to log in and can apply again from the Sign up tab.
+
+3. If someone forgets their password, reset it from the terminal (works for any account, and logs that user out everywhere):
+
+   ```bash
+   .venv/bin/python -m review_insights.web.admin reset-password --email owner@example.com
+   ```
+
+Both commands accept `--db PATH` (default `data/app/app.db`). Passwords are stored as scrypt hashes. Sessions last 30 days. After 5 wrong passwords for one email within 15 minutes, that email is locked for 15 minutes. Specification: `specs/web-accounts.md`.
+
 ## Roadmap
 
-- Import reviews from Google Takeout exports and the Google Business Profile API, as converters that produce the CSV format above.
-- Scheduled reports (for example a weekly report).
+Not built yet:
+
+- Fetching reviews automatically from the Google Business Profile API or Outscraper.
+- Scheduled or monthly reports, with trends over time.
+- Reply drafts for reviews.
+- Email notifications and password reset by email.
+- Hosting the web app online.
+- Revoking accounts.

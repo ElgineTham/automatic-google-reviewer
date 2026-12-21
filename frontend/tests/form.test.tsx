@@ -75,6 +75,7 @@ describe("AC-23 client-side validation", () => {
     const f = setupFetch();
     await renderApp();
     chooseFile();
+    setValue("name-input", ""); // AC-36: name-input starts pre-filled with the owner's business name
     clickGenerate();
     await tick(0);
     expect(tid("form-error")).toHaveTextContent("Enter the restaurant name.");

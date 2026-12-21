@@ -50,7 +50,55 @@ export function fakeRes(status: number, body: unknown, opts: { raw?: boolean } =
   return res;
 }
 
+export interface User {
+  id: number;
+  email: string;
+  role: "owner" | "admin";
+  status: "pending" | "approved" | "rejected";
+  business_name: string | null;
+  business_address: string | null;
+}
+
+/** Default logged-in owner. The business name differs from names typed in tests so setValue always changes. */
+export const OWNER: User = {
+  id: 5,
+  email: "owner@example.com",
+  role: "owner",
+  status: "approved",
+  business_name: "Prefilled Cafe",
+  business_address: "12 Pier Rd, Seattle, WA",
+};
+
+export const ADMIN: User = {
+  id: 1,
+  email: "admin@example.com",
+  role: "admin",
+  status: "approved",
+  business_name: null,
+  business_address: null,
+};
+
+/** A 204-style response with no body. */
+export function emptyRes(status = 204) {
+  const res: any = {
+    ok: true,
+    status,
+    statusText: "",
+    headers: new Headers(),
+    json: async () => {
+      throw new Error("no body");
+    },
+    text: async () => "",
+  };
+  res.clone = () => res;
+  return res;
+}
+
 export interface Opts {
+  /** GET /api/auth/me: a user (default OWNER) or null for 401 Not logged in. */
+  me?: User | null;
+  /** Custom routes, tried first. Return undefined to fall through to the defaults. */
+  route?: (url: string, method: string, init?: RequestInit) => any | Promise<any> | undefined;
   /** list returned for GET /api/reports; a function is called with the 0-based call index */
   history?: Rep[] | ((n: number) => Rep[]);
   /** response for POST /api/reports */
@@ -65,6 +113,14 @@ export function setupFetch(opts: Opts = {}) {
   const fetchMock = vi.fn(async (input: any, init?: RequestInit) => {
     const url: string = typeof input === "string" ? input : input.url;
     const method = (init?.method ?? "GET").toUpperCase();
+    if (opts.route) {
+      const custom = await opts.route(url, method, init);
+      if (custom !== undefined) return custom;
+    }
+    if (url === "/api/auth/me" && method === "GET") {
+      const me = opts.me === undefined ? OWNER : opts.me;
+      return me ? fakeRes(200, me) : fakeRes(401, { error: "Not logged in." });
+    }
     if (url === "/api/reports" && method === "GET") {
       const n = listCalls++;
       const h = typeof opts.history === "function" ? opts.history(n) : opts.history ?? [];

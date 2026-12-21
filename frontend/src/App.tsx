@@ -41,9 +41,29 @@ function htmlUrl(id: number): string {
   return `/api/reports/${id}/html`;
 }
 
-export default function App() {
+interface User {
+  id: number;
+  email: string;
+  role: "owner" | "admin";
+  status: string;
+  business_name: string | null;
+  business_address: string | null;
+}
+
+interface AccountRequest {
+  id: number;
+  email: string;
+  business_name: string;
+  business_address: string;
+  status: string;
+  reason: string | null;
+  created_at: string;
+  decided_at: string | null;
+}
+
+function ReportPage({ user, onLost }: { user: User; onLost: () => void }) {
   const [file, setFile] = useState<File | null>(null);
-  const [name, setName] = useState("");
+  const [name, setName] = useState(user.business_name ?? "");
   const [type, setType] = useState("");
   const [days, setDays] = useState("30");
   const [endDate, setEndDate] = useState("");
@@ -68,6 +88,10 @@ export default function App() {
       const res = await fetch("/api/reports");
       const body = await readJson(res);
       if (!mounted.current) return;
+      if (res.status === 401) {
+        onLost();
+        return;
+      }
       if (res.ok && Array.isArray(body)) {
         setHistory(body as Report[]);
         setHistoryError(false);
@@ -77,7 +101,7 @@ export default function App() {
     } catch {
       if (mounted.current) setHistoryError(true);
     }
-  }, []);
+  }, [onLost]);
 
   useEffect(() => {
     void loadHistory();
@@ -94,6 +118,10 @@ export default function App() {
         const res = await fetch(`/api/reports/${jobId}`);
         const body = await readJson(res);
         if (!mounted.current) return;
+        if (res.status === 401) {
+          onLost();
+          return;
+        }
         if (res.ok && body && typeof body === "object") {
           setJob(body as Report);
         }
@@ -103,7 +131,7 @@ export default function App() {
       if (mounted.current) setPollTick((n) => n + 1);
     }, POLL_MS);
     return () => clearTimeout(timer);
-  }, [jobId, jobStatus, pollTick]);
+  }, [jobId, jobStatus, pollTick, onLost]);
 
   // When a job finishes, show its report (if it worked) and refresh the history once.
   useEffect(() => {
@@ -139,6 +167,10 @@ export default function App() {
       const res = await fetch("/api/reports", { method: "POST", body: data });
       const body = await readJson(res);
       if (!mounted.current) return;
+      if (res.status === 401) {
+        onLost();
+        return;
+      }
       if (!res.ok) {
         setFormError(errorText(body));
         return;
@@ -167,12 +199,7 @@ export default function App() {
           : "";
 
   return (
-    <main className="page">
-      <header className="masthead">
-        <h1>Review Insights</h1>
-        <p>Upload your customer reviews and get a plain-language report on what to keep doing and what to fix.</p>
-      </header>
-
+    <>
       <section className="panel" aria-labelledby="new-report">
         <h2 id="new-report">New report</h2>
         <form onSubmit={onSubmit} noValidate className="form">
@@ -309,6 +336,438 @@ export default function App() {
           )}
         </div>
       </section>
+    </>
+  );
+}
+
+function AuthScreen({ onLogin }: { onLogin: (user: User) => void }) {
+  const [tab, setTab] = useState<"login" | "signup">("login");
+  const [busy, setBusy] = useState(false);
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [loginError, setLoginError] = useState("");
+  const [rejection, setRejection] = useState<string | null>(null);
+  const [signupEmail, setSignupEmail] = useState("");
+  const [signupPassword, setSignupPassword] = useState("");
+  const [signupName, setSignupName] = useState("");
+  const [signupAddress, setSignupAddress] = useState("");
+  const [signupError, setSignupError] = useState("");
+  const [signupDone, setSignupDone] = useState(false);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  async function post(url: string, payload: unknown): Promise<{ res: Response; body: unknown }> {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return { res, body: await readJson(res) };
+  }
+
+  async function onLoginSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setLoginError("");
+    setRejection(null);
+    try {
+      const { res, body } = await post("/api/auth/login", {
+        email: loginEmail,
+        password: loginPassword,
+      });
+      if (!mounted.current) return;
+      if (res.ok && body && typeof body === "object") {
+        onLogin(body as User);
+        return;
+      }
+      setLoginError(errorText(body));
+      if (res.status === 403 && body && typeof body === "object") {
+        const b = body as { status?: unknown; reason?: unknown };
+        if (b.status === "rejected" && typeof b.reason === "string") setRejection(b.reason);
+      }
+    } catch {
+      if (mounted.current) setLoginError(GENERIC_ERROR);
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  }
+
+  async function onSignupSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setSignupError("");
+    try {
+      const { res, body } = await post("/api/auth/signup", {
+        email: signupEmail,
+        password: signupPassword,
+        business_name: signupName,
+        business_address: signupAddress,
+      });
+      if (!mounted.current) return;
+      if (res.ok) {
+        setSignupDone(true);
+      } else {
+        setSignupError(errorText(body));
+      }
+    } catch {
+      if (mounted.current) setSignupError(GENERIC_ERROR);
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  }
+
+  return (
+    <section className="panel auth">
+      <div className="tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          data-testid="login-tab"
+          className={tab === "login" ? "tab active" : "tab"}
+          aria-selected={tab === "login"}
+          onClick={() => setTab("login")}
+        >
+          Log in
+        </button>
+        <button
+          type="button"
+          role="tab"
+          data-testid="signup-tab"
+          className={tab === "signup" ? "tab active" : "tab"}
+          aria-selected={tab === "signup"}
+          onClick={() => setTab("signup")}
+        >
+          Sign up
+        </button>
+      </div>
+
+      {tab === "login" && (
+        <form onSubmit={onLoginSubmit} noValidate className="form">
+          <label className="field">
+            <span>Email</span>
+            <input
+              data-testid="login-email"
+              type="email"
+              autoComplete="username"
+              value={loginEmail}
+              onChange={(e) => setLoginEmail(e.target.value)}
+            />
+          </label>
+          <label className="field">
+            <span>Password</span>
+            <input
+              data-testid="login-password"
+              type="password"
+              autoComplete="current-password"
+              value={loginPassword}
+              onChange={(e) => setLoginPassword(e.target.value)}
+            />
+          </label>
+          {loginError && (
+            <p className="error" role="alert" data-testid="login-error">
+              {loginError}
+            </p>
+          )}
+          {rejection !== null && (
+            <>
+              <p className="error" data-testid="rejection-reason">
+                {`Reason: ${rejection}`}
+              </p>
+              <p className="muted">You can apply again under Sign up.</p>
+            </>
+          )}
+          <button className="primary" type="submit" data-testid="login-button" disabled={busy}>
+            Log in
+          </button>
+        </form>
+      )}
+
+      {tab === "signup" &&
+        (signupDone ? (
+          <p className="summary" data-testid="signup-success">
+            Thanks! Your request was sent. You can log in once it's approved.
+          </p>
+        ) : (
+          <form onSubmit={onSignupSubmit} noValidate className="form">
+            <label className="field">
+              <span>Email</span>
+              <input
+                data-testid="signup-email"
+                type="email"
+                autoComplete="username"
+                value={signupEmail}
+                onChange={(e) => setSignupEmail(e.target.value)}
+              />
+            </label>
+            <label className="field">
+              <span>Password</span>
+              <input
+                data-testid="signup-password"
+                type="password"
+                autoComplete="new-password"
+                value={signupPassword}
+                onChange={(e) => setSignupPassword(e.target.value)}
+              />
+              <small>8 to 128 characters.</small>
+            </label>
+            <label className="field">
+              <span>Business name</span>
+              <input
+                data-testid="signup-business-name"
+                type="text"
+                value={signupName}
+                onChange={(e) => setSignupName(e.target.value)}
+              />
+            </label>
+            <label className="field">
+              <span>Business address</span>
+              <input
+                data-testid="signup-business-address"
+                type="text"
+                value={signupAddress}
+                onChange={(e) => setSignupAddress(e.target.value)}
+              />
+            </label>
+            {signupError && (
+              <p className="error" role="alert" data-testid="signup-error">
+                {signupError}
+              </p>
+            )}
+            <button className="primary" type="submit" data-testid="signup-button" disabled={busy}>
+              Request approval
+            </button>
+          </form>
+        ))}
+    </section>
+  );
+}
+
+function RequestItem({
+  item,
+  onDecided,
+  onLost,
+}: {
+  item: AccountRequest;
+  onDecided: () => void;
+  onLost: () => void;
+}) {
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function decide(url: string, payload?: unknown) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: payload === undefined ? undefined : { "Content-Type": "application/json" },
+        body: payload === undefined ? undefined : JSON.stringify(payload),
+      });
+      if (res.status === 401) {
+        onLost();
+        return;
+      }
+      if (res.ok) {
+        onDecided();
+        return;
+      }
+      setError(errorText(await readJson(res)));
+    } catch {
+      setError(GENERIC_ERROR);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function reject() {
+    const trimmed = reason.trim();
+    if (!trimmed) {
+      setError("Enter a reason for rejecting.");
+      return;
+    }
+    void decide(`/api/admin/requests/${item.id}/reject`, { reason: trimmed });
+  }
+
+  return (
+    <li className="request" data-testid="request-item">
+      <p className="r-email">{item.email}</p>
+      <p>{item.business_name}</p>
+      <p className="muted">{item.business_address}</p>
+      <p className="muted">{item.created_at.slice(0, 10)}</p>
+      <div className="row">
+        <input
+          data-testid="reject-reason"
+          type="text"
+          placeholder="Reason for rejecting"
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+        />
+      </div>
+      {error && (
+        <p className="error" role="alert" data-testid="request-error">
+          {error}
+        </p>
+      )}
+      <div className="row">
+        <button
+          type="button"
+          className="primary"
+          data-testid="approve-button"
+          disabled={busy}
+          onClick={() => void decide(`/api/admin/requests/${item.id}/approve`)}
+        >
+          Approve
+        </button>
+        <button type="button" data-testid="reject-button" disabled={busy} onClick={reject}>
+          Reject
+        </button>
+      </div>
+    </li>
+  );
+}
+
+function AdminPanel({ onBack, onLost }: { onBack: () => void; onLost: () => void }) {
+  const [items, setItems] = useState<AccountRequest[] | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch("/api/admin/requests");
+      const body = await readJson(res);
+      if (!mounted.current) return;
+      if (res.status === 401) {
+        onLost();
+        return;
+      }
+      if (res.ok && Array.isArray(body)) {
+        setItems(body as AccountRequest[]);
+        setLoadError("");
+      } else {
+        setLoadError(errorText(body));
+      }
+    } catch {
+      if (mounted.current) setLoadError(GENERIC_ERROR);
+    }
+  }, [onLost]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  return (
+    <section className="panel" data-testid="admin-panel">
+      <div className="viewer-head">
+        <h2>Approval requests</h2>
+        <button type="button" data-testid="back-to-reports" onClick={onBack}>
+          Back to reports
+        </button>
+      </div>
+      {loadError && <p className="error">{loadError}</p>}
+      {items !== null && items.length === 0 && <p className="muted">No pending requests.</p>}
+      {items !== null && items.length > 0 && (
+        <ul className="requests">
+          {items.map((item) => (
+            <RequestItem key={item.id} item={item} onDecided={() => void load()} onLost={onLost} />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+export default function App() {
+  // undefined = still checking, null = logged out
+  const [user, setUser] = useState<User | null | undefined>(undefined);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const res = await fetch("/api/auth/me");
+        const body = await readJson(res);
+        if (!alive) return;
+        if (res.ok && body && typeof body === "object") setUser(body as User);
+        else setUser(null);
+      } catch {
+        if (alive) setUser(null);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const onLost = useCallback(() => {
+    setAdminOpen(false);
+    setUser(null);
+  }, []);
+
+  async function logout() {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // The session is dropped on screen either way.
+    }
+    setLoggingOut(false);
+    onLost();
+  }
+
+  return (
+    <main className="page">
+      <header className="masthead">
+        <h1>Review Insights</h1>
+        <p>Upload your customer reviews and get a plain-language report on what to keep doing and what to fix.</p>
+      </header>
+
+      {user === null && <AuthScreen onLogin={setUser} />}
+
+      {user && (
+        <>
+          <div className="account-bar">
+            <span data-testid="account-email">{user.email}</span>
+            {user.role === "owner" && user.business_name && (
+              <span className="muted" data-testid="account-business">
+                {user.business_name}
+              </span>
+            )}
+            {user.role === "admin" && (
+              <button type="button" data-testid="admin-link" onClick={() => setAdminOpen(true)}>
+                Approval requests
+              </button>
+            )}
+            <button type="button" data-testid="logout-button" onClick={() => void logout()}>
+              Log out
+            </button>
+          </div>
+          {adminOpen && user.role === "admin" ? (
+            <AdminPanel onBack={() => setAdminOpen(false)} onLost={onLost} />
+          ) : (
+            <ReportPage key={user.id} user={user} onLost={onLost} />
+          )}
+        </>
+      )}
     </main>
   );
 }
