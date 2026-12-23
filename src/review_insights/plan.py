@@ -23,8 +23,9 @@ def assemble_plan(
     by_id = {e.id: i for i, e in enumerate(evidence)}
 
     def resolve(ids, kind):
-        """(distinct review count, up to 3 quotes) from the evidence of the given kind."""
-        pos = [by_id[i] for i in ids if i in by_id and evidence[by_id[i]].kind == kind]
+        """(distinct review count, up to 3 quotes, kept ids) from the evidence of the given kind."""
+        kept = tuple(i for i in ids if i in by_id and evidence[by_id[i]].kind == kind)
+        pos = [by_id[i] for i in kept]
         if not pos:
             return None
         pos.sort(key=lambda p: (-date_of[p].toordinal(), evidence[p].id))
@@ -36,13 +37,13 @@ def assemble_plan(
                 continue
             seen_reviews.add(review_of[p])
             quotes.append(q)
-        return len(reviews), tuple(quotes)
+        return len(reviews), tuple(quotes), kept
 
-    issues = []  # (draft index, DraftIssue, count, quotes)
+    issues = []  # (draft index, DraftIssue, count, quotes, evidence ids)
     for idx, d in enumerate(draft.issues):
         got = resolve(d.evidence_ids, "complaint")
         if got:
-            issues.append((idx, d, got[0], got[1]))
+            issues.append((idx, d, *got))
     issues.sort(key=lambda t: (_RANK[t[1].severity], -t[2], t[0]))
 
     def is_priority(t):
@@ -57,7 +58,7 @@ def assemble_plan(
 
     def make(t, tier):
         d = t[1]
-        return Issue(d.title, d.severity, d.category, d.action, t[2], t[3], tier)
+        return Issue(d.title, d.severity, d.category, d.action, t[2], t[3], tier, t[4])
 
     priority = tuple(make(t, "priority") for t in issues if t[0] in chosen)
     watch = tuple(make(t, "watch") for t in issues if t[0] not in chosen)
@@ -66,7 +67,7 @@ def assemble_plan(
     for idx, d in enumerate(draft.strengths):
         got = resolve(d.evidence_ids, "praise")
         if got:
-            strengths.append((idx, Strength(d.title, d.category, d.promote, got[0], got[1])))
+            strengths.append((idx, Strength(d.title, d.category, d.promote, *got)))
     strengths.sort(key=lambda t: (-t[1].review_count, t[0]))
 
     given = restaurant_type.strip() if isinstance(restaurant_type, str) else ""

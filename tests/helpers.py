@@ -1,6 +1,8 @@
 import datetime as dt
+import json
 from html.parser import HTMLParser
 
+import review_insights
 from review_insights import Mention, Report, Review
 
 VOID = {"meta", "link", "br", "hr", "img", "input", "area", "base", "col", "source", "wbr"}
@@ -52,7 +54,46 @@ def make_report(**kw):
         complaints=(),
     )
     base.update(kw)
+    # Dining room spec: render_html needs len(reviews) == total, so build reviews that match the
+    # counts and category stats. (ReportReview is absent until that spec is implemented.)
+    if "reviews" not in kw and hasattr(review_insights, "ReportReview"):
+        stats = [("complaint", s) for s in base["complaints"]] + [("praise", s) for s in base["praise"]]
+        largest = max((s.count for _, s in stats), default=0)
+        if "total" not in kw and largest > base["total"]:
+            base["total"] = largest
+        base["reviews"] = matching_reviews(base["total"], base["positive"], base["neutral"],
+                                           base["period_start"], stats)
     return Report(**base)
+
+
+def matching_reviews(total, positive, neutral, date, stats):
+    """`total` ReportReviews; review i carries a mention for every stat whose count exceeds i."""
+    out = []
+    for i in range(total):
+        rating = 5 if i < positive else (3 if i < positive + neutral else 1)
+        mentions = tuple(
+            Mention(s.category, kind, s.quotes[i] if i < len(s.quotes) else s.quotes[0])
+            for kind, s in stats if i < s.count)
+        out.append(review_insights.ReportReview(
+            date, rating, " / ".join(m.quote for m in mentions), mentions))
+    return tuple(out)
+
+
+# ---- report-data and scripts (dining room report) ----
+def scripts(root):
+    return [n for n in root.walk() if n.tag == "script"]
+
+
+def report_data(html):
+    """The parsed JSON of <script type="application/json" id="report-data">."""
+    (node,) = [n for n in scripts(parse_html(html)) if n.attrs.get("id") == "report-data"]
+    assert node.attrs.get("type") == "application/json"
+    return json.loads(node.text())
+
+
+def page_script(html):
+    (node,) = [n for n in scripts(parse_html(html)) if n.attrs.get("id") != "report-data"]
+    return node.text()
 
 
 # ---- tiny HTML tree ----

@@ -1,7 +1,7 @@
 import pytest
 
 from review_insights import CategoryStat, render_html
-from helpers import blockquotes, by_id, categories, make_report, parse_html
+from helpers import by_id, categories, make_report, parse_html, report_data, scripts
 
 PRAISE = (CategoryStat("Food", 3, ("pho was incredible", "great broth", "yum")),
           CategoryStat("Service", 1, ("kind staff",)))
@@ -44,13 +44,12 @@ def test_contract_name_and_period():
 def test_ac14_category_elements():
     root = parse_html(render_html(full()))
     cats = categories(root)
-    got = [(c.attrs["data-kind"], c.attrs["data-category"], c.attrs["data-count"],
-            [b.text().strip() for b in blockquotes(c)]) for c in cats]
+    got = [(c.attrs["data-kind"], c.attrs["data-category"], c.attrs["data-count"]) for c in cats]
     assert got == [
-        ("praise", "Food", "3", ["pho was incredible", "great broth", "yum"]),
-        ("complaint", "Wait time", "2", ["waited 45 minutes", "slow"]),
-        ("praise", "Service", "1", ["kind staff"]),
-        ("complaint", "Price/Value", "1", ["pricey"]),
+        ("praise", "Food", "3"),
+        ("complaint", "Wait time", "2"),
+        ("praise", "Service", "1"),
+        ("complaint", "Price/Value", "1"),
     ]
 
 
@@ -85,7 +84,7 @@ def test_ac36_non_ascii_unaltered():
     q = "Phở rất ngon 🍜"
     rep = make_report(praise=(CategoryStat("Food", 1, (q,)),), restaurant_name="Quán Phở")
     root = parse_html(render_html(rep))
-    assert [b.text().strip() for b in blockquotes(categories(root)[0])] == [q]
+    assert [g["quote"] for g in report_data(render_html(rep))["guests"]] == [q]
     assert txt(root, "restaurant-name") == "Quán Phở"
 
 
@@ -94,13 +93,13 @@ def test_ac38_escaping():
     quote = "<script>alert(1)</script>"
     rep = make_report(restaurant_name=name, praise=(CategoryStat("Food", 1, (quote,)),))
     h = render_html(rep)
-    assert "<script" not in h.lower()
+    assert quote not in h
     assert "<b>Joe" not in h
     root = parse_html(h)
-    assert not [n for n in root.walk() if n.tag == "script"]
+    assert len(scripts(root)) == 2
     assert txt(root, "restaurant-name") == name
-    assert [b.text().strip() for b in blockquotes(categories(root)[0])] == [quote]
-    assert "&lt;script&gt;" in h
+    assert [g["quote"] for g in report_data(h)["guests"]] == [quote]
+    assert "&lt;b&gt;" in h
 
 
 def test_ac38_escaping_in_attribute_values():
@@ -128,11 +127,12 @@ def test_ac38_self_contained_with_hostile_text():
     h = render_html(rep)
     root = parse_html(h)
     assert _external_refs(root) == []
-    assert not [n for n in root.walk() if n.tag == "script"]
-    assert "<script" not in h.lower()
+    assert len(scripts(root)) == 2
+    assert [n for n in scripts(root) if "src" in n.attrs] == []
 
 
 def test_ac38_normal_report_self_contained():
-    h = render_html(full())
-    assert "<script" not in h.lower()
-    assert _external_refs(parse_html(h)) == []
+    root = parse_html(render_html(full()))
+    assert len(scripts(root)) == 2
+    assert [n for n in scripts(root) if "src" in n.attrs] == []
+    assert _external_refs(root) == []

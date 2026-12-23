@@ -33,6 +33,13 @@ NOT_FOUND_MESSAGE = "Report not found."
 RESTART_MESSAGE = "Interrupted by server restart."
 UNEXPECTED_MESSAGE = "Unexpected error while generating the report."
 
+MAX_STEP = 999
+# A report runs its own script, but cut off from the app's origin, login and data.
+REPORT_HEADERS = {
+    "Content-Security-Policy": "sandbox allow-scripts",
+    "X-Content-Type-Options": "nosniff",
+}
+
 _COLUMNS = (
     "id, restaurant_name, restaurant_type, file_name, end_date, days, status, error, "
     "review_count, skipped_count, created_at, finished_at"
@@ -123,6 +130,21 @@ class _Store:
             return conn.execute(
                 "SELECT status, html FROM reports WHERE id=? AND owner_id=?", (report_id, owner_id)
             ).fetchone()
+
+    def steps(self, report_id: int) -> list[int]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT step FROM report_steps WHERE report_id=? ORDER BY step", (report_id,)
+            ).fetchall()
+        return [r["step"] for r in rows]
+
+    def replace_steps(self, report_id: int, steps: list[int]) -> None:
+        with self._conn() as conn:
+            conn.execute("DELETE FROM report_steps WHERE report_id=?", (report_id,))
+            conn.executemany(
+                "INSERT INTO report_steps (report_id, step) VALUES (?, ?)",
+                [(report_id, step) for step in steps],
+            )
 
 
 class _Closing:
@@ -588,6 +610,11 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
 
     @app.get("/api/reports/{report_id}/html")
     async def get_report_html(request: Request, report_id: str):
+        response = await report_html(request, report_id)
+        response.headers.update(REPORT_HEADERS)
+        return response
+
+    async def report_html(request: Request, report_id: str) -> Response:
         user = await run_in_threadpool(session_user, request)
         if user is None:
             return not_logged_in()
@@ -598,6 +625,35 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
         if row["status"] != "done" or row["html"] is None:
             return _error(409, "Report is not ready.")
         return HTMLResponse(row["html"], media_type="text/html; charset=utf-8")
+
+    async def finished_report_id(request: Request, report_id: str) -> int:
+        """The id of the caller's finished report; raises 401, 404 or 409."""
+        user = await run_in_threadpool(session_user, request)
+        if user is None:
+            raise _ApiError(401, "Not logged in.")
+        rid = parse_id(report_id)
+        report = await run_in_threadpool(store.get, rid, user["id"]) if rid is not None else None
+        if report is None:
+            raise _ApiError(404, NOT_FOUND_MESSAGE)
+        if report["status"] != "done":
+            raise _ApiError(409, "Report is not ready.")
+        return rid
+
+    @app.get("/api/reports/{report_id}/steps")
+    async def get_steps(request: Request, report_id: str):
+        rid = await finished_report_id(request, report_id)
+        return {"done": await run_in_threadpool(store.steps, rid)}
+
+    @app.put("/api/reports/{report_id}/steps")
+    async def put_steps(request: Request, report_id: str):
+        rid = await finished_report_id(request, report_id)
+        done = (await json_body(request)).get("done")
+        if not isinstance(done, list) or not all(
+                type(step) is int and 0 <= step <= MAX_STEP for step in done):
+            raise _ApiError(400, "Invalid steps.")
+        steps = sorted(set(done))
+        await run_in_threadpool(store.replace_steps, rid, steps)
+        return {"done": steps}
 
     def saved_object(row) -> dict:
         return {"id": row["id"], "date": row["date"], "rating": row["rating"], "text": row["text"],

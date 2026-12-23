@@ -52,7 +52,7 @@ describe("AC-27 history", () => {
     const frame = tid("report-frame");
     expect(frame.tagName).toBe("IFRAME");
     expect(frame.getAttribute("src")).toBe("/api/reports/2/html");
-    expect(frame.getAttribute("sandbox")).toBe("");
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
   });
 
   it("AC-27: clicking a different done item switches the frame", async () => {

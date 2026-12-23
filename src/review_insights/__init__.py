@@ -8,14 +8,15 @@ from .extractor import (
 from .loader import load_reviews, sentiment_of
 from .models import (
     CATEGORIES, ActionPlan, CategoryStat, DraftIssue, DraftStrength, Evidence, Issue, Mention,
-    PlanDraft, Report, Review, Strength,
+    PlanDraft, Report, ReportReview, Review,
+    Strength,
 )
 from .plan import assemble_plan
 from .render import render_html
 from .report import build_report
 
 __all__ = [
-    "Review", "Mention", "CategoryStat", "Report",
+    "Review", "Mention", "CategoryStat", "Report", "ReportReview",
     "InputError", "MissingAPIKeyError", "ExtractionError",
     "CATEGORIES", "load_reviews", "sentiment_of", "parse_llm_response",
     "parse_batch_response", "parse_plan_response", "parse_reply_response", "assemble_plan",

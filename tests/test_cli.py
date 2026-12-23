@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from review_insights import ExtractionError, main
-from helpers import FakeExtractor, M, blockquotes, by_id, categories, parse_html
+from helpers import FakeExtractor, M, by_id, categories, parse_html, report_data
 
 H = "date,rating,text\n"
 NOKEY = "Error: No API key found. Set the ANTHROPIC_API_KEY environment variable."
@@ -93,8 +93,8 @@ def test_ac36_unicode_end_to_end(write_csv, tmp_path):
     out = tmp_path / "o.html"
     assert main([str(csv), "--out", str(out), "--end-date", "2026-11-30"], extractor=ex) == 0
     html = out.read_bytes().decode("utf-8")
-    assert q in html
-    assert [b.text().strip() for b in blockquotes(categories(parse_html(html))[0])] == [q]
+    assert [g["quote"] for g in report_data(html)["guests"]] == [q]
+    assert [r["text"] for r in report_data(html)["reviews"]] == [f"{q}, yes"]
     assert ex.calls == [f"{q}, yes"]
 
 

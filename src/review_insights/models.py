@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import datetime
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 CATEGORIES: tuple[str, ...] = (
     "Food",
@@ -37,6 +37,14 @@ class CategoryStat:
 
 
 @dataclass(frozen=True)
+class ReportReview:
+    date: datetime.date
+    rating: int
+    text: str
+    mentions: tuple[Mention, ...]
+
+
+@dataclass(frozen=True)
 class Report:
     restaurant_name: str
     period_start: datetime.date
@@ -49,6 +57,7 @@ class Report:
     praise: tuple[CategoryStat, ...]
     complaints: tuple[CategoryStat, ...]
     plan: "ActionPlan | None" = None
+    reviews: tuple[ReportReview, ...] = field(default=(), compare=False)
 
 
 @dataclass(frozen=True)
@@ -93,6 +102,7 @@ class Issue:
     review_count: int
     quotes: tuple[str, ...]
     tier: str
+    evidence_ids: tuple[int, ...] = field(default=(), compare=False)
 
 
 @dataclass(frozen=True)
@@ -102,6 +112,7 @@ class Strength:
     promote: str
     review_count: int
     quotes: tuple[str, ...]
+    evidence_ids: tuple[int, ...] = field(default=(), compare=False)
 
 
 @dataclass(frozen=True)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 
 type Status = "running" | "done" | "failed";
@@ -459,6 +459,185 @@ function SettingsPanel({ onClose, onLost }: { onClose: () => void; onLost: () =>
   );
 }
 
+const SAVE_ERROR = "Couldn't save your ticks. Try again.";
+const LOAD_ERROR = "Couldn't load your ticks.";
+
+/** The save queue for one report: one PUT at a time, always ending with the latest list. */
+interface Saver {
+  next: number[] | null;
+  running: Promise<void> | null;
+  /** A load that has ticks to save once the saved list arrives. */
+  merging: Promise<void> | null;
+}
+
+function isStepList(value: unknown): value is number[] {
+  return Array.isArray(value) && value.every((n) => Number.isInteger(n));
+}
+
+/**
+ * The report in a sandboxed frame. The frame has no access to the account, so the step
+ * ticks travel as messages and are saved from here.
+ */
+function ReportFrame({
+  reportId,
+  savers,
+  onLost,
+}: {
+  reportId: number;
+  savers: Map<number, Saver>;
+  onLost: () => void;
+}) {
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [stepsError, setStepsError] = useState("");
+
+  useLayoutEffect(() => {
+    let alive = true;
+    let loaded = false; // whether the saved list has arrived; nothing is saved before that
+    let early: number[] | null = null; // ticks made before it arrived
+    let latest: number[] = []; // the list as it should now be saved
+    let loading = false;
+    let request = Promise.resolve(); // the latest load
+    let retry = false; // ticked while a request for the list was out
+    const url = `/api/reports/${reportId}/steps`;
+    let saver = savers.get(reportId);
+    if (!saver) {
+      saver = { next: null, running: null, merging: null };
+      savers.set(reportId, saver);
+    }
+    const queue = saver;
+    const earlier = queue.merging; // ticks an earlier visit is still waiting to save
+
+    async function put(done: number[]) {
+      try {
+        const res = await fetch(url, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ done }),
+        });
+        if (!alive) return;
+        if (res.status === 401) onLost();
+        else setStepsError(res.ok ? "" : SAVE_ERROR);
+      } catch {
+        if (alive) setStepsError(SAVE_ERROR);
+      }
+    }
+
+    function union(a: number[], b: number[]) {
+      return [...new Set([...a, ...b])].sort((x, y) => x - y);
+    }
+
+    function save(done: number[]) {
+      latest = done;
+      queue.next = done;
+      if (queue.running) return;
+      queue.running = (async () => {
+        while (queue.next) {
+          const latest = queue.next;
+          queue.next = null;
+          await put(latest);
+        }
+        queue.running = null;
+      })();
+    }
+
+    /** The saved list, or null if it couldn't be had. */
+    async function getSaved(): Promise<number[] | null> {
+      try {
+        // Saves left over from an earlier visit go first, so the answer includes them.
+        await earlier;
+        if (queue.running) await queue.running;
+        const res = await fetch(url);
+        const body = await readJson(res);
+        if (res.status === 401) {
+          if (alive) onLost();
+          return null;
+        }
+        const done = res.ok ? (body as { done?: unknown } | undefined)?.done : undefined;
+        if (isStepList(done)) return done;
+      } catch {
+        // reported below
+      }
+      if (alive) setStepsError(LOAD_ERROR);
+      return null;
+    }
+
+    // Carries on after leaving, so that early ticks still get saved.
+    async function load(target: Window) {
+      loading = true;
+      let done: number[] | null;
+      do {
+        retry = false;
+        done = await getSaved();
+      } while (!done && retry);
+      loading = false;
+      if (!done) return;
+      loaded = true;
+      latest = done;
+      if (early) {
+        save(union(done, early));
+        early = null;
+      }
+      if (!alive) return;
+      setStepsError((shown) => (shown === LOAD_ERROR ? "" : shown));
+      sendLoad(target);
+    }
+
+    function sendLoad(target: Window) {
+      target.postMessage({ type: "review-insights:load", done: latest }, "*");
+    }
+
+    function onMessage(event: MessageEvent) {
+      const target = frame.current?.contentWindow;
+      if (!target || event.source !== target) return;
+      const data = event.data as { type?: unknown; done?: unknown; loaded?: unknown } | null;
+      if (!data || typeof data !== "object") return;
+      if (data.type === "review-insights:ready") {
+        loaded = false;
+        if (!loading) request = load(target);
+      } else if (data.type === "review-insights:steps" && isStepList(data.done)) {
+        if (loaded) {
+          if (data.loaded === false) {
+            // Ticked before our list reached the page, so it lacks the saved ticks.
+            save(union(latest, data.done));
+            sendLoad(target);
+          } else {
+            save(data.done);
+          }
+          return;
+        }
+        // Saving this list alone would erase the saved ticks, which aren't here yet.
+        early = data.done;
+        if (loading) retry = true;
+        else request = load(target);
+        queue.merging = request;
+      }
+    }
+
+    window.addEventListener("message", onMessage);
+    return () => {
+      alive = false;
+      window.removeEventListener("message", onMessage);
+    };
+  }, [reportId, savers, onLost]);
+
+  return (
+    <>
+      {stepsError && (
+        <p className="error" role="alert" data-testid="steps-error">
+          {stepsError}
+        </p>
+      )}
+      <iframe
+        ref={frame}
+        data-testid="report-frame"
+        title="Report"
+        src={htmlUrl(reportId)}
+        sandbox="allow-scripts"
+      />
+    </>
+  );
+}
+
 function ReportPage({ user, onLost }: { user: User; onLost: () => void }) {
   const [file, setFile] = useState<File | null>(null);
   const [name, setName] = useState(user.business_name ?? "");
@@ -474,6 +653,7 @@ function ReportPage({ user, onLost }: { user: User; onLost: () => void }) {
   const [historyError, setHistoryError] = useState(false);
   const [repliesOpen, setRepliesOpen] = useState(false);
   const mounted = useRef(true);
+  const savers = useRef(new Map<number, Saver>()).current;
 
   useEffect(() => {
     mounted.current = true;
@@ -708,12 +888,7 @@ function ReportPage({ user, onLost }: { user: User; onLost: () => void }) {
               Open in a new tab
             </a>
           </div>
-          <iframe
-            data-testid="report-frame"
-            title="Report"
-            src={htmlUrl(viewId)}
-            sandbox=""
-          />
+          <ReportFrame key={viewId} reportId={viewId} savers={savers} onLost={onLost} />
         </section>
       )}
 

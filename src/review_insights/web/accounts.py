@@ -65,6 +65,11 @@ CREATE TABLE IF NOT EXISTS user_settings (
     reply_tone TEXT NOT NULL,
     reply_sign_off TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS report_steps (
+    report_id INTEGER,
+    step INTEGER,
+    PRIMARY KEY (report_id, step)
+);
 """
 
 def connect(path) -> sqlite3.Connection:

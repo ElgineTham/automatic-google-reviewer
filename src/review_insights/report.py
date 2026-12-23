@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, wait, FIRST_EXCEPTION
 
 from .errors import ExtractionError, InputError
 from .loader import sentiment_of
-from .models import CATEGORIES, ActionPlan, CategoryStat, Evidence, Report
+from .models import CATEGORIES, ActionPlan, CategoryStat, Evidence, Report, ReportReview
 from .plan import assemble_plan
 
 _MAX_QUOTES = 3
@@ -145,4 +145,8 @@ def build_report(
         praise=aggregate("praise"),
         complaints=aggregate("complaint"),
         plan=plan,
+        reviews=tuple(
+            ReportReview(r.date, r.rating, r.text if r.text.strip() else "", tuple(mentions))
+            for r, mentions in zip(included, mentions_by_review)
+        ),
     )

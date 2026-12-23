@@ -99,15 +99,22 @@ The AI writes the wording and judges severity. The code decides placement, count
 
 ## What the report contains
 
-- Restaurant name, the period covered (both dates included), the average rating and the number of reviews.
-- The action plan (see above): summary, Fix first, Keep an eye on, What customers love. Click a row to see the steps and the quotes. Only the first Fix first issue starts open.
-- Number of positive (4 to 5 stars), neutral (3 stars) and negative (1 to 2 stars) reviews, with a bar.
-- **Topic by topic**: for each fixed category, a bar for complaints and a bar for praise. The busiest topics come first and Other is last. Open a topic to see up to three recent example quotes for each side.
+The report is a dining room. Every review that says something about a topic is a guest with a face, seated at that topic's table: unhappy guests frown, happy guests smile.
+
+- **The room:** restaurant name, the period covered (both dates included), the average rating, the number of reviews and how many are positive (4 to 5 stars), neutral (3 stars) and negative (1 to 2 stars). The busiest tables come first and "Everything else" is last. Reviewers who left only stars, or mentioned none of the topics, have no seat.
+- **Hear a guest:** pick a face (click, arrow keys, **Next guest** or its table) to read the whole review with the key words highlighted. You can show only unhappy or happy guests, search for a word, jump to the other tables the same reviewer sits at, and replay the period day by day.
+- **A very busy restaurant:** when a row would need more than 60 faces, one face stands for several guests, and the report says so.
+- **Next rating:** how many 5-star reviews would lift the average in the report to the next tenth.
+- **The action plan** (see above): summary, Fix these first, what they would order again (your strengths) and Keep an eye on. Every step of a Fix these first issue has a checkbox. When all of an issue's steps are ticked it is marked Done and its guests cheer up. Your Google rating only moves when new reviews come in.
 - A count means the number of different reviews that mention the topic. A 5-star review can still contain a complaint, and it is counted as one.
 
-The report is a single HTML file. It has no scripts and loads nothing from the internet, so you can email it or open it offline. It also has a layout for printing.
+**Your report file contains every written review from the period**, not only a few quotes, so share it only with people who may read them all.
 
-The report embeds the Bricolage Grotesque and Literata fonts, both under the SIL Open Font License (license texts in `src/review_insights/fonts/`).
+The report is a single HTML file that loads nothing from the internet, so you can email it or open it offline. It runs one built-in script, locked down by a content security policy. If scripts are blocked, or you print it, the advice can still be read. It respects the "reduce motion" setting.
+
+**Saved ticks:** when you open the file, your ticks are kept in that browser. In the web app they are saved to your account. The web app's "Open in a new tab" view is cut off from your account for safety, so ticks made there are not kept.
+
+The report embeds the Fraunces Soft and Hanken Grotesk fonts, both under the SIL Open Font License (license texts in `src/review_insights/fonts/`).
 
 ### Fixed categories
 
@@ -148,12 +155,13 @@ python -m review_insights reviews.csv --name "My Restaurant"
 ## For developers and AI agents
 
 - Package: `src/review_insights/` (src layout). Entry point: `python -m review_insights`.
-- Public API, all importable from `review_insights`: `Review`, `Mention`, `CategoryStat`, `Report`, `InputError`, `MissingAPIKeyError`, `ExtractionError`, `CATEGORIES`, `load_reviews`, `sentiment_of`, `parse_llm_response`, `parse_batch_response`, `parse_plan_response`, `assemble_plan`, `ClaudeExtractor`, `build_report`, `render_html`, `main`.
+- Public API, all importable from `review_insights`: `Review`, `Mention`, `CategoryStat`, `Report`, `ReportReview`, `InputError`, `MissingAPIKeyError`, `ExtractionError`, `CATEGORIES`, `load_reviews`, `sentiment_of`, `parse_llm_response`, `parse_batch_response`, `parse_plan_response`, `assemble_plan`, `ClaudeExtractor`, `build_report`, `render_html`, `main`.
 - The plan types are `Evidence`, `DraftIssue`, `DraftStrength`, `PlanDraft`, `Issue`, `Strength` and `ActionPlan`; `Report.plan` is `None` unless `build_report` gets a `planner` (any object with `plan(evidence, restaurant_type) -> PlanDraft`).
 - `ClaudeExtractor` has `extract(text)`, `extract_batch(texts)` and `plan(evidence, restaurant_type)`. Any object with the same methods can replace it, which is how tests run without network access.
 - Every Claude call uses structured outputs: a JSON schema is sent through `output_config`, so replies are always valid JSON. The schemas are `EXTRACT_SCHEMA`, `BATCH_SCHEMA` and `PLAN_SCHEMA` in `review_insights.extractor`.
 - The `anthropic` SDK is imported only when a Claude call is made.
-- Specifications in `specs/`: `review-insights.md` (CLI report and action plan), `review-converter.md`, `web-report-app.md` and `web-accounts.md`.
+- Specifications in `specs/`: `review-insights.md` (CLI report and action plan), `review-converter.md`, `web-report-app.md`, `web-accounts.md` and `dining-room-report.md` (the report's design and saved ticks).
+- The report page is `render.py` plus `report.css` and `report.js`, which are embedded in every report. `render_html` needs `report.reviews` to hold one entry per review (`build_report` fills it).
 - Tests: `.venv/bin/python -m pytest tests/ -q` for Python, and `cd frontend && npm test` for the frontend.
 
 ## Web app (local)

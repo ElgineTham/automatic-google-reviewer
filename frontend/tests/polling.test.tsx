@@ -47,7 +47,7 @@ describe("AC-25 polling", () => {
     const frame = tid("report-frame");
     expect(frame.tagName).toBe("IFRAME");
     expect(frame.getAttribute("src")).toBe("/api/reports/7/html");
-    expect(frame.getAttribute("sandbox")).toBe("");
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
     const link = tid("open-report-link");
     expect(link.tagName).toBe("A");
     expect(link.getAttribute("href")).toBe("/api/reports/7/html");

@@ -1,19 +1,22 @@
-"""Rendering a Report as one self-contained HTML document."""
+"""Rendering a Report as one self-contained HTML document: the dining room."""
 from __future__ import annotations
 
 import base64
 import datetime
+import hashlib
+import json
 import re
 from functools import lru_cache
 from html import escape
 from importlib import resources
 
-from .models import ActionPlan, CategoryStat, Issue, Report, Strength
+from .errors import InputError
+from .models import ActionPlan, Issue, Report, Strength
 
 # Fonts (SIL Open Font License, texts in fonts/): file slug, family, weight range.
 _FONTS = (
-    ("bricolage-grotesque", "Bricolage Grotesque", "200 800"),
-    ("literata", "Literata", "200 900"),
+    ("fraunces-soft", "Fraunces Soft", None),
+    ("hanken-grotesk", "Hanken Grotesk", "100 900"),
 )
 
 # Character ranges of each font subset, as in the fonts' own stylesheets.
@@ -30,145 +33,103 @@ _SUBSETS = (
      "U+0303-0304,U+0308-0309,U+0323,U+0329,U+1EA0-1EF9,U+20AB"),
 )
 
-_CSS = """
-:root{
---paper:oklch(97% .011 90);--ink:oklch(38% .165 265);--ink-2:oklch(45% .15 265);--deep:oklch(25% .12 265);--rule:oklch(82% .05 265);
---red:oklch(68% .215 25);--red-screen:oklch(90% .055 25);
---yellow:oklch(87% .17 92);--yellow-screen:oklch(94.5% .07 95);
---green:oklch(76% .15 158);--green-screen:oklch(93.5% .045 158);
---blue-screen:oklch(92.5% .03 265);--blue-half:oklch(74% .075 265);--red-hover:oklch(72% .19 25);--blue-hover:oklch(87% .05 265);--green-hover:oklch(87% .09 158);
---display:"Bricolage Grotesque","Avenir Next","Segoe UI",sans-serif;--body:"Literata",Georgia,serif;
---s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:20px;--s6:24px;--s8:32px;--s10:40px;--s12:48px;--s16:64px;--s20:80px;
---r:2px;--ease:cubic-bezier(.22,1,.36,1);
---grain:url("data:image/svg+xml,%3Csvg xmlns='http%3A//www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 9 -5.6'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url%28%23g%29'/%3E%3C/svg%3E")}
-*{box-sizing:border-box}html,body{overflow-x:clip}html{background:var(--paper)}
-body{margin:0;background:var(--paper);color:var(--ink);font:400 17px/26px var(--body);overflow-wrap:anywhere;-webkit-text-size-adjust:100%}
-main{max-width:1184px;margin:0 auto;padding:var(--s12) var(--s8) var(--s20)}
-h1,h2,h3,h4,p,ul,blockquote{margin:0;padding:0}ul{list-style:none}
-h1,h2,h3,.avg{font-family:var(--display);font-weight:800;letter-spacing:-.02em;min-width:0;text-wrap:balance}
-h1{font-size:80px;line-height:76px;letter-spacing:-.03em}
-h1.long{font-size:60px;line-height:60px}
-h2{font-size:52px;line-height:52px;letter-spacing:-.03em}
-h3{text-wrap:pretty;font-size:20px;line-height:26px;letter-spacing:-.01em}
-.small{font:600 16px/24px var(--body);letter-spacing:0;margin-bottom:var(--s1)}
-.mis{position:relative;display:inline-block;max-width:100%;isolation:isolate}
-.mis::after{content:attr(data-text);content:attr(data-text)/"";position:absolute;inset:0;z-index:-1;color:var(--red);transform:translate(3px,4px);pointer-events:none}
-.top{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:var(--s8) var(--s16);align-items:end}
-.meta{margin-top:var(--s4);color:var(--ink-2)}
-.rate{position:relative;isolation:isolate;padding:var(--s10) 0 var(--s6)}
-.rate::before{content:"";position:absolute;z-index:-1;width:232px;height:232px;right:0;top:-12px;border-radius:50%;background:var(--grain),var(--yellow)}
-.avg{display:block;font-size:136px;line-height:112px;letter-spacing:-.05em;font-variant-numeric:tabular-nums;mix-blend-mode:multiply}
-.rate p{margin-top:var(--s3)}
-.sum{margin:var(--s10) 0 var(--s20)}
-.split{display:flex;height:40px}
-.p{background:var(--green)}.n{background:var(--blue-half)}.g{background:var(--red)}
-.key{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s8);margin-top:var(--s3)}.key li{display:flex;gap:var(--s2);align-items:center}.key i{flex:none;width:14px;height:14px}.key b{font-weight:600}
-#empty-message{font-weight:600;border:2px dashed var(--blue-half);padding:var(--s4)}
-summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:none}
-summary:focus-visible{outline:3px solid var(--deep);outline-offset:-3px}
-summary:active{transform:translate(1px,1px)}
-.head{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:var(--s4) var(--s8);align-items:end;margin-bottom:var(--s6)}
-.mark{width:18px;height:18px;background:linear-gradient(currentColor,currentColor) center/18px 3px no-repeat,linear-gradient(currentColor,currentColor) center/3px 18px no-repeat}
-[open]>summary .mark{background:linear-gradient(currentColor,currentColor) center/18px 3px no-repeat}
-.body{display:grid;gap:var(--s5) var(--s10)}
-blockquote::before{content:"\\201c"}blockquote::after{content:"\\201d"}
-.topics .head{margin-bottom:var(--s4)}
-.topic{border-top:1.5px solid var(--rule)}.topic:last-child{border-bottom:1.5px solid var(--rule)}
-.topic>summary,.axis{display:grid;grid-template-columns:128px calc(44px + var(--bad-x,0)*.75em) minmax(0,var(--bad-fr)) minmax(0,var(--good-fr)) calc(44px + var(--good-x,0)*.75em) 18px;align-items:center;min-height:52px}
-.topic>summary>:first-child{grid-column:1}.topic .bad{grid-column:3}.topic .good{grid-column:4}.topic .mark{grid-column:6}
-.topic>summary{transition:background-color 140ms var(--ease)}.topic>summary:hover{background:var(--blue-screen)}
-.axis{min-height:36px;font-weight:600}.axis span:first-child{grid-column:1/4;text-align:right;padding-right:var(--s2)}.axis span{white-space:nowrap}.axis span:last-child{grid-column:4/7;padding-left:var(--s2)}
-.half{display:flex;align-items:center;gap:var(--s2);min-width:0;height:24px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}.half i{height:24px;min-width:2px;flex:0 0 calc(var(--v)*100%)}
-.half.bad{flex-direction:row-reverse;border-right:2px solid var(--ink)}.half.bad i{background:var(--red)}.half.good i{background:var(--green)}.zero{padding-inline:var(--s2)}
-.topic .body{padding:var(--s1) 0 var(--s6) 128px;grid-template-columns:repeat(2,minmax(0,1fr))}
-.muted{color:var(--ink-2)}footer{margin-top:var(--s10);max-width:72ch;font-size:15px;line-height:22px}
-@media(max-width:860px){body{font-size:16px;line-height:25px}main{padding:var(--s6) var(--s4) var(--s12)}
-h1{font-size:48px;line-height:46px}h1.long{font-size:36px;line-height:38px}h2{font-size:38px;line-height:38px}
-.top,.head{grid-template-columns:minmax(0,1fr)}.top{gap:var(--s4)}.head{gap:var(--s2)}
-.rate{padding:var(--s6) 0 0}.rate::before{width:160px;height:160px;left:96px;right:auto;top:0}.avg{font-size:104px;line-height:88px}
-.sum{margin:var(--s6) 0 var(--s12)}
-.topic>summary,.axis{grid-template-columns:96px calc(26px + var(--bad-x,0)*.75em) minmax(0,var(--bad-fr)) minmax(0,var(--good-fr)) calc(34px + var(--good-x,0)*.75em) 18px}.topic .body{padding:var(--s1) 0 var(--s4);grid-template-columns:minmax(0,1fr)}.topic>summary>:first-child{font-size:15px}}
-@media(prefers-reduced-motion:reduce){summary{transition:none!important}}
-@media print{@page{margin:.5in}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}
-html,body{background:none}body{font-size:9pt;line-height:1.35}main{padding:0;max-width:none}h1{font-size:30pt;line-height:1}h1.long{font-size:24pt;line-height:1.05}h2{font-size:20pt;line-height:1}h3{font-size:11pt;line-height:1.2}.small{font-size:9pt;line-height:1.3;margin:0}
-.top{grid-template-columns:minmax(0,1fr) 150pt;gap:0 20pt}.rate{padding:14pt 0 0}.rate::before{width:86pt;height:86pt;right:0;top:0;left:auto;background:var(--yellow)}.avg{font-size:54pt;line-height:.85}.rate p{margin-top:4pt}.meta{margin-top:5pt}
-.sum{margin:10pt 0 16pt}.split{height:14pt}.key{margin-top:4pt}.key i{width:8pt;height:8pt}
-.head{grid-template-columns:5fr 7fr;margin-bottom:6pt;break-after:avoid}.topics .head{margin:0}.topics .head p{display:none}.mis::after{transform:translate(1.2pt,1.6pt)}.mark{display:none}
-.topic{break-inside:avoid}.topic::details-content{content-visibility:visible;display:block;height:auto}.topic .body{padding:2pt 0 6pt 80pt;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16pt}
-.topic>summary>:first-child{font-size:inherit}.topic>summary,.axis{min-height:0;padding:2.5pt 0;grid-template-columns:80pt calc(26pt + var(--bad-x,0)*.75em) minmax(0,var(--bad-fr)) minmax(0,var(--good-fr)) calc(26pt + var(--good-x,0)*.75em)}.axis span:last-child{grid-column:4/6}.half,.half i{height:9pt}.half{line-height:9pt}footer{margin-top:8pt;font-size:8pt;line-height:1.3}}
-"""
-
-
-_PLAN_CSS = """
-h4{font:600 16px/24px var(--body);margin-bottom:var(--s1)}
-.count b,.tag,.best{font-family:var(--display);font-weight:800;letter-spacing:-.02em;min-width:0;text-wrap:balance}
-.lead{font-size:22px;line-height:34px;max-width:62ch;text-wrap:pretty}
-.sum{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:var(--s8) var(--s16);align-items:end}
-.key{display:grid}
-.issue,.strength{background:var(--screen);border-top:1.5px solid var(--edge)}
-.issue>summary,.strength>summary{display:grid;gap:0 var(--s4);align-items:center;min-height:68px;padding:var(--s2) var(--s6);transition:background-color 140ms var(--ease)}
-.issue>summary:hover,.strength>summary:hover{background:var(--hover)}
-.count{font-size:14px;line-height:18px}.count b{display:block;font-size:32px;line-height:30px;font-variant-numeric:tabular-nums;white-space:nowrap}
-.tag{font-size:15px;line-height:20px;letter-spacing:0;padding:var(--s1) var(--s2);border-radius:var(--r);background:var(--yellow);color:var(--deep);white-space:nowrap}
-.issue .body,.strength .body{padding:var(--s2) var(--s6) var(--s8) 112px}
-.steps li{position:relative;padding:var(--s1) 0 var(--s1) var(--s8)}
-.steps li::before{content:"";position:absolute;left:0;top:8px;width:18px;height:18px;border:2px solid currentColor;border-radius:var(--r);background:var(--paper)}
-.said blockquote{padding:var(--s1) 0}
-.fix{margin-bottom:var(--s20)}.fix .issue>summary{grid-template-columns:minmax(96px,max-content) minmax(0,1fr) auto 18px}.fix .issue .body{grid-template-columns:minmax(0,3fr) minmax(0,2fr);padding-left:136px}
-.fix .issue[data-severity="critical"]{--screen:var(--red);--edge:var(--paper);--hover:var(--red-hover);color:var(--deep);border-top-width:4px}
-.fix .issue[data-severity="critical"]>summary{min-height:112px;padding-block:var(--s4)}
-.fix .issue[data-severity="critical"] h3{font-size:34px;line-height:38px}.fix .issue[data-severity="critical"] .count b{font-size:72px;line-height:60px}
-.fix .issue[data-severity="critical"] .tag{background:var(--deep);color:var(--paper)}.fix .issue[data-severity="critical"] .body{background:var(--red-screen);padding-top:var(--s5)}
-.fix .issue[data-severity="major"]{--screen:var(--yellow-screen);--edge:var(--yellow);--hover:var(--yellow)}
-.fix .issue[data-severity="major"] .tag{outline:1.5px solid var(--yellow)}
-.fix .issue[data-severity="minor"]{--screen:var(--blue-screen);--edge:var(--blue-half);--hover:var(--blue-hover)}
-.fix .issue[data-severity="minor"] .tag{background:var(--paper);outline:1.5px solid var(--blue-half)}
-.duo{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);margin-bottom:var(--s20)}
-.plate{padding:var(--s8);position:relative;isolation:isolate}.plate p{margin-top:var(--s3)}
-.watch .plate{background:var(--ink);color:var(--paper)}.watch{--screen:var(--blue-screen);--edge:var(--blue-half);--hover:var(--blue-hover)}
-.love{--screen:var(--green-screen);--edge:var(--green);--hover:var(--green-hover);grid-template-columns:minmax(0,7fr) minmax(0,5fr)}
-.love .plate{background:var(--green);color:var(--deep);order:2;display:flex;flex-direction:column;justify-content:space-between;gap:var(--s10)}
-.best{font-size:40px;line-height:44px;hanging-punctuation:first}
-.duo .issue:first-child,.duo .strength:first-child{border-top:0}.duo .issue>summary,.duo .strength>summary{grid-template-columns:minmax(64px,max-content) minmax(0,1fr) 18px}.duo .issue .body,.duo .strength .body{padding-left:104px}
-.note{padding:var(--s4) var(--s6);background:var(--screen,var(--green-screen));font-weight:600}
-@media(max-width:860px){
-.lead{font-size:19px;line-height:29px}.sum{grid-template-columns:minmax(0,1fr);gap:var(--s6)}
-.duo,.love,.fix .issue .body{grid-template-columns:minmax(0,1fr)}.fix,.duo{margin-bottom:var(--s12)}
-.fix .issue>summary,.fix .issue[data-severity="critical"]>summary,.duo .issue>summary,.duo .strength>summary{grid-template-columns:minmax(56px,max-content) minmax(0,1fr) 18px;gap:0 var(--s3);padding:var(--s3) var(--s4);min-height:64px}
-.fix .tag{grid-column:2;grid-row:2;justify-self:start;margin-top:var(--s2)}.fix .mark{grid-column:3;grid-row:1}.fix .count{grid-row:1/3;align-self:start}
-.fix .issue[data-severity="critical"] h3{font-size:26px;line-height:29px}.fix .issue[data-severity="critical"] .count b{font-size:48px;line-height:42px}
-.issue .body,.strength .body,.duo .issue .body,.duo .strength .body,.fix .issue .body,.fix .issue[data-severity="critical"] .body{padding:var(--s3) var(--s4) var(--s6)}
-.plate{padding:var(--s5) var(--s4)}.love .plate{order:0;gap:var(--s5)}.best{font-size:30px;line-height:33px}}
-@media print{
-h4{font-size:9pt;line-height:1.3;margin:0}.sum{grid-template-columns:7fr 5fr;gap:20pt}.lead{font-size:10.5pt;line-height:1.45}.key{gap:0}
-.fix,.duo{margin-bottom:12pt}.topic .body{display:none}.topic::details-content{content-visibility:hidden}
-.fix details::details-content{content-visibility:visible;display:block;height:auto}
-.fix .issue>summary,.fix .issue[data-severity="critical"]>summary{grid-template-columns:44pt minmax(0,1fr) auto;gap:0 8pt;min-height:0;padding:6pt 12pt 3pt}.fix .issue h3{font-size:11pt;line-height:1.2}.fix .issue[data-severity="critical"] h3{font-size:14pt;line-height:1.15}.count{font-size:7.5pt;line-height:1.1}.count b{font-size:16pt;line-height:1}.fix .issue[data-severity="critical"] .count b{font-size:24pt;line-height:.95}
-.fix .count{grid-row:auto;align-self:center}.fix .tag{grid-column:3;grid-row:1;justify-self:end;margin:0;font-size:8.5pt;line-height:1.2}.fix .issue .body,.fix .issue[data-severity="critical"] .body{grid-template-columns:3fr 2fr;padding:4pt 12pt 7pt 64pt;gap:0 16pt}
-.steps li{padding:1pt 0 1pt 14pt}.steps li::before{top:2.5pt;width:8pt;height:8pt;border-width:1pt}.said blockquote{padding:1pt 0}
-.issue,.strength,.duo,.topics{break-inside:avoid}.duo{grid-template-columns:5fr 7fr}.love{grid-template-columns:7fr 5fr}.love .plate{order:2}.plate{padding:10pt 12pt}.plate p{margin-top:3pt}.best{font-size:15pt;line-height:1.1}
-.duo .issue>summary,.duo .strength>summary{grid-template-columns:40pt minmax(0,1fr);min-height:0;padding:4pt 12pt;gap:0 8pt}.duo .body{display:none}.duo .count b{font-size:14pt}.note{padding:4pt 12pt}}
-"""
-
-
 _MONTHS = ("January", "February", "March", "April", "May", "June", "July",
            "August", "September", "October", "November", "December")
 
 _SEVERITY_WORDS = {"critical": "Urgent", "major": "Important", "minor": "Minor"}
+_SEVERITY_CLASSES = {"critical": "crit", "major": "maj"}
+
+_KINDS = ("complaint", "praise")
+_MOODS = {"complaint": ("u", "Unhappy", "unhappy"), "praise": ("h", "Happy", "happy")}
+
+_TOPIC_NAMES = {"Price/Value": "Price", "Other": "Everything else"}
+_TOPIC_COLORS = {
+    "Food": "rose", "Service": "lilac", "Wait time": "sky", "Price/Value": "butter",
+    "Atmosphere": "peach", "Cleanliness": "aqua", "Other": "sand",
+}
+_DISH_COLORS = ("butter", "aqua", "rose", "sky", "peach", "sand", "lilac")
+
+_MAX_FACES = 60  # per table row, and in each issue's crowd
+_MAX_CHAIRS = 20
+
+# Guest drawings. The mouths are repeated in report.js.
+_MOUTHS = {
+    "u": "M8.6 20c1.5-2.5 5.3-2.5 6.8 0M6.8 10.6l3 1.3M17.2 10.6l-3 1.3",
+    "h": "M8 17.6c1.6 3 6.4 3 8 0",
+}
+_HAIR = (
+    "",
+    "M2 15.5C1 7 6 3 12 3s11 4 10 12.5c-2.5-1-5-3.5-6-6-3.5 3.5-9 5.5-14 6z",
+    "M9 3.2a3 3 0 1 0 6 0a3 3 0 1 0-6 0M2.6 12.5a9.5 9.5 0 0 1 18.8 0c-5-3.6-13.8-3.6-18.8 0z",
+    "M6 7.5 6.5 2.5l3 2.5L12 .5l2.5 4.5 3-2.5.5 5a9.8 9.8 0 0 0-12 0z",
+    "M2.6 10a9.5 9.5 0 0 1 18.8 0zM3 8.8h18a1.5 1.5 0 0 1 0 3H3a1.5 1.5 0 0 1 0-3z",
+)
+
+# Strength drawings, chosen by category (what sits under the lid).
+_BOWL = (
+    '<path class="bowl" d="M38 128h84c0 22-16 34-42 34s-42-12-42-34z"/>'
+    '<ellipse class="soup" cx="80" cy="128" rx="42" ry="10"/>'
+    '<path class="nood" d="M50 126c6-7 12 5 18-2s12 6 18-1 12 6 18 0 8 2 8 4'
+    'M58 131c6-5 10 3 16-1s12 4 20-1"/><path class="stick" d="m92 126 34-34m-28 36 36-30"/>'
+)
+_DRAWINGS = {
+    "Food": _BOWL,
+    "Service": (  # a service bell
+        '<path class="bowl" d="M44 152a36 34 0 0 1 72 0z"/>'
+        '<rect class="soup" x="38" y="152" width="84" height="10" rx="5"/>'
+        '<circle class="soup" cx="80" cy="114" r="5"/>'
+        '<path class="nood" d="M56 146a25 23 0 0 1 14-18"/>'
+    ),
+    "Wait time": (  # a clock
+        '<circle class="bowl" cx="80" cy="128" r="32"/><circle class="soup" cx="80" cy="128" r="24"/>'
+        '<path class="nood" d="M80 112v16l12 8"/>'
+    ),
+    "Price/Value": (  # a price tag
+        '<path class="bowl" d="M44 130l28-18h40a6 6 0 0 1 6 6v36a6 6 0 0 1-6 6H72l-28-18z"/>'
+        '<circle class="soup" cx="62" cy="136" r="5"/><path class="nood" d="M82 128h24M82 142h16"/>'
+    ),
+    "Cleanliness": (  # sparkles
+        '<path class="bowl" d="M72 98c4 22 10 28 32 32-22 4-28 10-32 32-4-22-10-28-32-32 '
+        '22-4 28-10 32-32z"/><path class="soup" d="M112 100c2 9 5 12 14 14-9 2-12 5-14 14'
+        '-2-9-5-12-14-14 9-2 12-5 14-14z"/>'
+    ),
+    "Atmosphere": (  # a candle
+        '<rect class="bowl" x="66" y="124" width="28" height="38" rx="5"/>'
+        '<path class="soup" d="M80 92c10 12 10 26 0 28-10-2-10-16 0-28z"/>'
+        '<path class="nood" d="M66 134c6 4 8-4 14 0s8-4 14 0"/>'
+    ),
+    "Other": (  # a heart
+        '<path class="bowl" d="M80 162c-52-30-40-68-16-64 8 1 13 6 16 12 3-6 8-11 16-12 '
+        '24-4 36 34-16 64z"/><path class="nood" d="M58 116c-6 3-7 11-4 17"/>'
+    ),
+}
+_DISH_SVG = (
+    '<svg viewBox="0 0 160 184" aria-hidden="true">'
+    '<ellipse class="plate" cx="80" cy="162" rx="72" ry="13"/><g class="food">{}</g>'
+    '<g class="steam"><path d="M64 100c-7-9 7-15 0-25"/><path d="M80 94c-7-9 7-15 0-25"/>'
+    '<path d="M96 100c-7-9 7-15 0-25"/></g><g class="lid">'
+    '<path class="dome" d="M18 158a62 66 0 0 1 124 0z"/>'
+    '<path class="shine" d="M34 142a47 50 0 0 1 26-36"/>'
+    '<rect class="rim" x="12" y="154" width="136" height="9" rx="4.5"/>'
+    '<circle class="knob" cx="80" cy="86" r="8"/></g></svg>'
+)
 
 # End punctuation, any closing quotes or brackets, then the space to split on.
 _SENTENCE_END = re.compile(r"""[.!?]["'\u2019\u201d\u00bb)\]}]*(\s+)""")
 _OPENERS = "\"'\u2018\u201c\u00ab([{"
 _INNER_DOTS = re.compile(r"(?<![^\W\d_])(?:[^\W\d_]\.){2,}$")
 _TITLES = {"Mr.", "Mrs.", "Ms.", "Dr.", "St."}
+_SURROGATE = re.compile("[\ud800-\udfff]")
+# The parts of report.css that only a report with a plan carries.
+_PLAN_CSS = re.compile(r"/\*\[plan\*/(.*?)/\*plan\]\*/", re.DOTALL)
 
 
 def _e(value) -> str:
     return escape(str(value), quote=True)
 
 
-def _reviews(count: int) -> str:
-    return "review" if count == 1 else "reviews"
+def _plural(count: int, one: str, many: str | None = None) -> str:
+    return f"{count} {one if count == 1 else many or one + 's'}"
 
 
 def _sentences(text: str) -> list[str]:
@@ -187,229 +148,395 @@ def _sentences(text: str) -> list[str]:
     return [p.strip() for p in pieces if p.strip()]
 
 
-def _steps(css_class: str, text: str) -> str:
-    items = " ".join(f"<li>{_e(s)}</li>" for s in _sentences(text))
-    return f'<ul class="{css_class} steps">{items}</ul>'
-
-
 def _quotes(quotes) -> str:
-    return "".join(f"<blockquote>{_e(q)}</blockquote>" for q in quotes)
+    return "".join(f'<blockquote dir="auto">{_e(q)}</blockquote>' for q in quotes)
 
 
-def _summary_row(count: int, css_class: str, title: str, tag: str = "") -> str:
-    return (
-        f'<summary><span class="count"><b>{count}</b> {_reviews(count)}</span> '
-        f'<h3 class="{css_class}">{_e(title)}</h3> {tag}'
-        '<span class="mark" aria-hidden="true"></span></summary>'
-    )
-
-
-def _details_body(label: str, steps: str, quotes) -> str:
-    return (
-        f'<div class="body"><div><h4>{label}</h4>{steps}</div>'
-        f'<div class="said"><h4>What customers said</h4>{_quotes(quotes)}</div></div>'
-    )
-
-
-def _issue(i: Issue, *, urgent_list: bool, is_open: bool) -> str:
-    tag = ""
-    if urgent_list:
-        word = _SEVERITY_WORDS.get(i.severity, i.severity.capitalize())
-        tag = f'<span class="tag">{_e(word)}</span> '
-    return (
-        f'<details class="issue" data-tier="{_e(i.tier)}" data-severity="{_e(i.severity)}" '
-        f'data-category="{_e(i.category)}" data-count="{i.review_count}"{" open" if is_open else ""}>'
-        + _summary_row(i.review_count, "issue-title", i.title, tag)
-        + _details_body("What to do", _steps("issue-action", i.action), i.quotes)
-        + "</details>\n"
-    )
-
-
-def _strength(s: Strength) -> str:
-    return (
-        f'<details class="strength" data-category="{_e(s.category)}" data-count="{s.review_count}">'
-        + _summary_row(s.review_count, "strength-title", s.title)
-        + _details_body("How to use it", _steps("strength-promote", s.promote), s.quotes)
-        + "</details>\n"
-    )
-
-
-def _featured(plan: ActionPlan) -> str:
-    quotes = plan.strengths[0].quotes if plan.strengths else ()
-    short = [q for q in quotes if len(q) <= 80]
-    if not short:
-        return ""
-    return f'<blockquote id="featured-quote" class="best">{_e(max(short, key=len))}</blockquote>'
-
-
-def _plan_sections(plan: ActionPlan) -> str:
-    if plan.priority:
-        intro = ("<p>Most serious at the top. Urgent means food safety, or a problem with what "
-                 "you\u2019re known for, even if few people mention it.</p>")
-        none_msg = ""
-    else:
-        intro = ""
-        none_msg = ('<p id="no-priority-message" class="note">Nothing urgent to fix in this '
-                    "period.</p>")
-    fix = "".join(_issue(i, urgent_list=True, is_open=n == 0) for n, i in enumerate(plan.priority))
-    watch = "".join(_issue(i, urgent_list=False, is_open=False) for i in plan.watch) or (
-        '<p class="note">Nothing on the watch list.</p>')
-    strengths = "".join(_strength(s) for s in plan.strengths) or (
-        '<p class="note">No clear strengths found in this period.</p>')
-    return (
-        f'<section class="fix"><header class="head"><h2>Fix first</h2>{intro}</header>{none_msg}'
-        f'<div id="priority-issues">{fix}</div></section>\n'
-        '<section class="duo watch"><header class="plate"><h2>Keep an eye on</h2>'
-        "<p>Smaller things, no rush</p></header>"
-        f'<div id="watch-list">{watch}</div></section>\n'
-        '<section class="duo love"><header class="plate"><div><h2>What customers love</h2>'
-        f"<p>Protect these, and tell more people</p></div>{_featured(plan)}</header>"
-        f'<div id="strengths">{strengths}</div></section>\n'
-    )
-
-
-def _category(kind: str, stat: CategoryStat) -> str:
-    return (
-        f'<div class="category" data-kind="{kind}" data-category="{_e(stat.category)}" '
-        f'data-count="{stat.count}">{_quotes(stat.quotes)}</div>'
-    )
-
-
-def _length(value: float) -> str:
-    """Three decimals, or more where rounding would distort a short bar by over 0.5%."""
-    places = 3
-    while abs(round(value, places) - value) > value * 0.005:
-        places += 1
-    return f"{value:.{places}f}"
-
-
-def _half(css_class: str, count: int, scale: float) -> str:
-    if not count:
-        return f'<span class="half {css_class}"><span class="zero">0</span></span>'
-    return (
-        f'<span class="half {css_class}"><i style="--v:{_length(count / scale)}"></i>'
-        f"<span>{count}</span></span>"
-    )
-
-
-def _topics(report: Report) -> str:
-    topics: dict[str, dict[str, list[CategoryStat]]] = {}
-    for kind, stats in (("praise", report.praise), ("complaint", report.complaints)):
-        for stat in stats:
-            sides = topics.setdefault(stat.category, {"complaint": [], "praise": []})
-            sides[kind].append(stat)
-    if not topics:
-        return ""
-    counts = {
-        name: {kind: sum(s.count for s in stats) for kind, stats in sides.items()}
-        for name, sides in topics.items()
-    }
-    order = sorted(
-        topics,
-        key=lambda c: (c == "Other", -(counts[c]["complaint"] + counts[c]["praise"])),
-    )
-    # Each side's column is as wide as its largest count, so all bars share one scale.
-    # The floor leaves room for the labels when one side has few or no counts.
-    largest = {k: max(c[k] for c in counts.values()) for k in ("complaint", "praise")}
-    floor = max(*largest.values(), 1) * 0.15
-    bad, good = (max(largest[k], floor) for k in ("complaint", "praise"))
-
-    # Digits past two, per side, so the count columns can make room for them.
-    extra = "".join(
-        f";--{side}-x:{len(str(largest[k])) - 2}"
-        for side, k in (("bad", "complaint"), ("good", "praise"))
-        if largest[k] >= 100
-    )
-    opened = " open" if report.plan is None else ""
-    rows = []
-    for name in order:
-        sides, n = topics[name], counts[name]
-        columns = []
-        for kind, heading in (("complaint", "Complaints"), ("praise", "Praise")):
-            body = "".join(_category(kind, s) for s in sides[kind]) or (
-                '<p class="muted">None in these reviews</p>')
-            columns.append(f'<div><h3 class="small">{heading}</h3>{body}</div>')
-        label = f"{name}: {n['complaint']} complaints, {n['praise']} praise"
-        rows.append(
-            f'<details class="topic" data-category="{_e(name)}"{opened}>'
-            f'<summary aria-label="{_e(label)}"><span>{_e(name)}</span> '
-            f'{_half("bad", n["complaint"], bad)} {_half("good", n["praise"], good)}'
-            '<span class="mark" aria-hidden="true"></span></summary>'
-            f'<div class="body">{"".join(columns)}</div></details>\n'
-        )
-    return (
-        f'<section id="topics" class="topics" style="--bad-fr:{bad:.2f}fr;--good-fr:{good:.2f}fr{extra}">'
-        '<header class="head"><h2>Topic by topic</h2><p>How many reviews complain about or praise '
-        "each topic. Open one to read what people said.</p></header>"
-        '<div class="axis" aria-hidden="true"><span>Complaints</span><span>Praise</span></div>\n'
-        + "".join(rows)
-        + "</section>\n"
-    )
+def _date_words(day: datetime.date) -> str:
+    return f"{_MONTHS[day.month - 1]} {day.day}, {day.year}"
 
 
 def _date(day: datetime.date) -> str:
-    return (f'<time datetime="{day.isoformat()}">'
-            f"{_MONTHS[day.month - 1]} {day.day}, {day.year}</time>")
+    return f'<time datetime="{day.isoformat()}">{_date_words(day)}</time>'
 
 
-def _heading(name: str) -> str:
-    size = ' class="long"' if len(name) > 40 else ""
-    first = re.match(r"(\s*)(\S+)(.*)", name, re.DOTALL)
-    if first and len(first[2]) <= 14:
-        lead_space, word, rest = first.groups()
-        inner = (f'{_e(lead_space)}<span class="mis" data-text="{_e(word)}">{_e(word)}</span>'
-                 f"{_e(rest)}")
-    else:
-        inner = _e(name)
-    return f'<h1 id="restaurant-name"{size}>{inner}</h1>'
+# ---------------------------------------------------------------- guests and tables
+
+def _topic_order(report: Report) -> list[str]:
+    counts: dict[str, int] = {}
+    for stats in (report.praise, report.complaints):
+        for stat in stats:
+            counts[stat.category] = counts.get(stat.category, 0) + stat.count
+    return sorted(counts, key=lambda c: (c == "Other", -counts[c]))
 
 
-def _body(r: Report) -> str:
-    avg = "N/A" if r.average_rating is None else f"{r.average_rating:.2f}"
-    parts = [
-        f'<header class="top"><div>{_heading(r.restaurant_name)}'
-        f'<p class="meta">Reviews from <span id="period">{_date(r.period_start)} to '
-        f"{_date(r.period_end)}</span></p></div>"
-        f'<div class="rate"><span class="avg" id="avg-rating">{avg}</span>'
-        f'<p>average stars from <span id="count-total">{r.total}</span> {_reviews(r.total)}</p>'
-        "</div></header>\n",
-        '<section class="sum" aria-label="Summary">',
-    ]
-    if r.plan is not None:
-        parts.append(f'<p class="lead" id="summary-text">{_e(r.plan.summary)}</p>')
-    if r.total == 0:
-        bar = ('<p id="empty-message">No reviews in this period. '
-               "Try a longer period or a later end date.</p>")
-    else:
-        bar = (
-            '<div class="split" aria-hidden="true">'
-            f'<span class="p" style="flex:{r.positive}"></span>'
-            f'<span class="n" style="flex:{r.neutral}"></span>'
-            f'<span class="g" style="flex:{r.negative}"></span></div>'
+def _guests(report: Report, order: list[str]) -> list[dict]:
+    """One guest per distinct (review, category, kind), in table order."""
+    priority = report.plan.priority if report.plan else ()
+    strengths = report.plan.strengths if report.plan else ()
+    issue_ids = [set(i.evidence_ids) for i in priority]
+    strength_ids = [set(s.evidence_ids) for s in strengths]
+
+    found: dict[tuple[int, str, str], list[tuple[int, str]]] = {}
+    evidence_id = 0
+    for index, review in enumerate(report.reviews):
+        for mention in review.mentions:
+            evidence_id += 1
+            key = (index, mention.category, mention.kind)
+            found.setdefault(key, []).append((evidence_id, mention.quote))
+
+    guests = []
+    for (index, category, kind), mentions in found.items():
+        ids = {i for i, _ in mentions}
+        quote = next(
+            (q for i, q in mentions if any(i in wanted for wanted in issue_ids)), mentions[0][1])
+        guests.append({
+            "review": index, "category": category, "kind": kind, "quote": quote,
+            "issues": [n for n, wanted in enumerate(issue_ids) if ids & wanted],
+            "strengths": [n for n, wanted in enumerate(strength_ids) if ids & wanted],
+        })
+
+    place = {c: n for n, c in enumerate(order)}
+    guests.sort(key=lambda g: (
+        place.get(g["category"], len(place)),
+        _KINDS.index(g["kind"]) if g["kind"] in _KINDS else len(_KINDS),
+        g["issues"][0] if g["issues"] else len(priority),
+        g["review"],
+    ))
+    return guests
+
+
+def _guest_svg(mouth: str, review: int) -> str:
+    """The same review always gets the same hair, wherever it sits.
+
+    Head and body are drawn by the style sheet, which keeps a full room small.
+    """
+    hair = _HAIR[(review * 3 + 1 + review // 5) % 5]
+    hair = f'<path class="hair" d="{hair}"/>' if hair else ""
+    return (
+        f'<svg class="g t{(review * 7 + 3) % 5}" viewBox="0 0 24 32">{hair}'
+        f'<path class="eye" d="M8.6 14.2h0M15.4 14.2h0"/><path class="mo" d="{_MOUTHS[mouth]}"/></svg>'
+    )
+
+
+def _topics(report: Report, order: list[str], guests: list[dict], per_face: int) -> str:
+    rows: dict[tuple[str, str], list[int]] = {}
+    for n, guest in enumerate(guests):
+        rows.setdefault((guest["category"], guest["kind"]), []).append(n)
+
+    tables = []
+    for category in order:
+        name = _TOPIC_NAMES.get(category, category)
+        halves, counts, widest = {}, {}, 0
+        for kind in _KINDS:
+            mood, label, word = _MOODS[kind]
+            row = rows.get((category, kind), [])
+            counts[kind] = len(row)
+            seats = []
+            for at in range(0, len(row), per_face):
+                share = row[at:at + per_face]
+                who = (f"{label} guest" if len(share) == 1 else f"{len(share)} {word} guests")
+                seats.append(
+                    f'<button type="button" class="seat" data-guests="{" ".join(map(str, share))}" '
+                    f'aria-label="{_e(who)}, {_e(name)}" disabled>'
+                    f'{_guest_svg(mood, guests[share[0]]["review"])}</button>'
+                )
+            widest = max(widest, len(seats))
+            attributes = (
+                f' class="category seats {mood}" data-kind="{kind}" data-category="{_e(category)}" '
+                f'data-count="{len(row)}"' if row else f' class="seats {mood}"')
+            halves[kind] = f"<div{attributes}>{''.join(seats)}</div>"
+        ware = "ware" if widest >= 7 else "ware no"
+        tables.append(
+            f'<div class="tbl topic {_TOPIC_COLORS.get(category, "sand")}" '
+            f'data-category="{_e(category)}" data-name="{_e(name)}" style="--n:{widest}">'
+            f'{halves["complaint"]}<button type="button" class="top" disabled><span class="nm">'
+            f'<b>{_e(name)}</b><span class="ct"><span class="cu">{counts["complaint"]}</span> unhappy, '
+            f'<span class="ch">{counts["praise"]}</span> happy</span></span>'
+            f'<i class="{ware}"></i></button>{halves["praise"]}</div>\n'
         )
-    keys = "".join(
+    return f'<div class="floor" id="topics"><i class="glow so"></i>{"".join(tables)}</div>\n'
+
+
+def _timeline(report: Report, days: int) -> str:
+    size = 1 if days <= 31 else 7 if days <= 182 else -(-days // 26)
+    bars = [[0, 0] for _ in range(-(-days // size))]  # [3 stars or fewer, 4 or 5]
+    for review in report.reviews:
+        day = min(max((review.date - report.period_start).days, 0), days - 1)
+        bars[day // size][review.rating >= 4] += 1
+    tallest = max(1, max(sum(b) for b in bars))
+    columns = "".join(
+        f'<i class="bin" data-low="{bar[0]}" data-high="{bar[1]}">' + "".join(
+            f'<b class="{css}" style="height:{count / tallest * 100:.1f}%"></b>'
+            for css, count in (("i-sad", bar[0]), ("i-happy", bar[1])) if count
+        ) + "</i>"
+        for bar in bars
+    )
+    return (
+        '<div class="time so" id="timeline">'
+        '<button class="btn" id="play" type="button">Replay the reviews</button><div class="track">'
+        f'<div class="weeks{" many" if len(bars) > 20 else ""}" data-size="{size}" aria-hidden="true">'
+        f'{columns}</div><i class="hand"></i><input type="range" id="day" min="0" max="{days - 1}" '
+        f'value="{days - 1}" aria-label="Show reviews up to this day"></div><p class="when"></p></div>\n'
+    )
+
+
+_CONTROLS = (
+    '<div class="bar so"><p class="lede">Every guest has something to say. Pick one.</p>'
+    '<label class="find"><span>Find a word</span>'
+    '<input type="search" id="word" autocomplete="off" spellcheck="false"></label>'
+    '<fieldset class="pick" aria-label="Which guests to show">'
+    '<label><input type="radio" name="who" value="all" checked>Everyone</label>'
+    '<label><input type="radio" name="who" value="complaint"><i class="i-sad"></i>Unhappy</label>'
+    '<label><input type="radio" name="who" value="praise"><i class="i-happy"></i>Happy</label>'
+    '</fieldset></div>\n<p class="found so" role="status" hidden></p>\n'
+)
+
+_CARD = (
+    '<div class="voice so"><div class="face"></div><div class="talk">'
+    '<p class="say" dir="auto" tabindex="0" aria-live="polite"></p><p class="who">'
+    '<span class="stars" aria-hidden="true"></span><span class="meta"></span>'
+    '<button class="twin" type="button" hidden></button></p></div><div class="acts">'
+    '<button class="btn ghost" id="all" type="button" hidden>Show everyone</button>'
+    '<button class="btn ghost" id="next" type="button">Next guest</button>'
+    '<button class="btn" id="todo" type="button" hidden>What to do about it</button></div></div>\n'
+)
+
+
+def _room(report: Report, order: list[str], guests: list[dict], per_face: int, days: int) -> str:
+    average = "N/A" if report.average_rating is None else f"{report.average_rating:.2f}"
+    split = "".join(
         f'<li><i class="{css}"></i><span><b id="count-{key}">{count}</b> {key} ({stars})</span></li>'
         for css, key, count, stars in (
-            ("p", "positive", r.positive, "4 or 5 stars"),
-            ("n", "neutral", r.neutral, "3 stars"),
-            ("g", "negative", r.negative, "1 or 2 stars"),
+            ("i-happy", "positive", report.positive, "4 or 5 stars"),
+            ("i-mid", "neutral", report.neutral, "3 stars"),
+            ("i-sad", "negative", report.negative, "1 or 2 stars"),
         )
     )
-    parts.append(f'<div>{bar}<ul class="key">{keys}</ul></div></section>\n')
-    if r.plan is not None:
-        parts.append(_plan_sections(r.plan))
-    parts.append(_topics(r))
-    note = ("An AI picked the topics and quotes, so read the original reviews before acting "
-            "on a single comment.")
-    if r.plan is not None:
-        source = ("you told us" if r.plan.type_source == "given"
-                  else "worked out from your reviews")
-        note = (
-            f'Restaurant type: <span id="restaurant-type" data-source="{_e(r.plan.type_source)}">'
-            f"{_e(r.plan.restaurant_type)}</span>, {source}. {note}"
-        )
-    parts.append(f'<footer class="muted">{note}</footer>')
+    long = ' class="long"' if len(report.restaurant_name) > 40 else ""
+    parts = [
+        '<header class="room"><div class="w"><div class="head"><div>'
+        f'<h1 id="restaurant-name"{long}>{_e(report.restaurant_name)}</h1>'
+        f'<p><span id="count-total">{report.total}</span> '
+        f'{"review" if report.total == 1 else "reviews"}, <span id="period">'
+        f"{_date(report.period_start)} to {_date(report.period_end)}</span></p>"
+        f'<ul class="split">{split}</ul></div>'
+        f'<div><span class="fig" id="avg-rating">{average}</span><p>average stars</p></div></div>\n'
+    ]
+    if report.total == 0:
+        parts.append('<p id="empty-message">No reviews in this period. '
+                     "Try a longer period or a later end date.</p>\n")
+    if guests:
+        parts.append(_CONTROLS)
+    if order:
+        parts.append(_topics(report, order, guests, per_face))
+    if report.total:
+        parts.append(_timeline(report, days))
+    if guests:
+        parts.append(_CARD)
+    if per_face > 1:
+        parts.append(f'<p class="note" id="scale-note">Each face is up to {per_face} guests.</p>\n')
+    seated = len({g["review"] for g in guests})
+    more = " Someone who mentioned two topics sits at both tables." if guests else ""
+    bars = (' <span class="so">In the bars, red is 3 stars or fewer and green is 4 or 5.</span>'
+            if report.total else "")
+    parts.append(
+        f'<p class="note" id="seat-note">{seated} of {report.total} reviewers have a seat. '
+        f"The rest left only stars or mentioned none of these topics.{more}{bars}</p></div></header>\n"
+    )
     return "".join(parts)
+
+
+# ---------------------------------------------------------------- next rating
+
+def _next_rating(report: Report) -> str:
+    total = len(report.reviews)
+    stars = sum(r.rating for r in report.reviews)
+    if total == 0:
+        return ""
+    average = stars / total if report.average_rating is None else report.average_rating
+    shown = f"{average:.2f}"  # rounded as avg-rating is
+    target = 10 * stars // total + 1  # in tenths
+    if int(shown.replace(".", "")) >= 10 * target:  # the page already shows it
+        target += 1
+    if target >= 50:
+        return ""
+    needed = -(-(target * total - 10 * stars) // (50 - target))
+    per_chair = -(-needed // _MAX_CHAIRS) if needed > _MAX_CHAIRS else 1
+    chairs = -(-needed // per_chair)
+    goal = f"{target // 10}.{target % 10}"
+    seats = "".join(
+        f'<i class="chair" data-guests="{min(per_chair, needed - n * per_chair)}">'
+        f"{_guest_svg('h', n)}</i>"
+        for n in range(chairs)
+    )
+    each = ""
+    if per_chair > 1:
+        each = (f'<p class="each">Each chair is {per_chair} guests; '
+                f"the last one completes {needed}.</p>")
+    heading = (f"{needed} happy {'guest' if needed == 1 else 'guests'} would bring this "
+               f"report's average to {goal}")
+    columns = min(chairs, 14) if chairs <= 14 else -(-chairs // 2)
+    return (
+        f'<div class="wait" id="next-rating" data-target="{goal}" data-guests="{needed}" '
+        f'data-per="{per_chair}"><b class="fig" id="goal">{shown}</b>'
+        f'<h2>{_e(heading)}</h2><div class="row"><div class="chairs" style="--c:{columns}" '
+        f'aria-hidden="true">{seats}</div><input class="so" type="range" min="0" max="{chairs}" '
+        f'value="0" aria-label="More 5-star reviews"></div>{each}<output class="so"></output></div>'
+    )
+
+
+# ---------------------------------------------------------------- the plan
+
+def _steps(css_class: str, text: str, first: int | None = None) -> str:
+    """A step list; with ``first`` set, each step gets a checkbox numbered from it."""
+    items = []
+    for n, sentence in enumerate(_sentences(text)):
+        item = _e(sentence)
+        if first is not None:
+            item = (f'<label><input type="checkbox" data-step="{first + n}">'
+                    f"<span>{item}</span></label>")
+        items.append(f"<li>{item}</li>")
+    return f'<ul class="{css_class} steps">{" ".join(items)}</ul>'
+
+
+def _issue_attributes(issue: Issue) -> str:
+    return (f'data-tier="{_e(issue.tier)}" data-severity="{_e(issue.severity)}" '
+            f'data-category="{_e(issue.category)}" data-count="{issue.review_count}"')
+
+
+def _crowd(number: int, reviews: list[int]) -> str:
+    if not reviews:
+        return ""
+    faces = "".join(_guest_svg("u", r) for r in reviews[:_MAX_FACES])
+    rest = len(reviews) - _MAX_FACES
+    if rest > 0:
+        faces += f'<span class="rest">+{rest} more</span>'
+    one = len(reviews) == 1
+    return (
+        f'<div class="crowd"><div class="faces" aria-hidden="true">{faces}</div>'
+        '<p class="handled" hidden>All steps done, so '
+        f'{"this guest is" if one else "these guests are"} marked as handled in the room. '
+        "Your Google rating only moves when new reviews come in.</p>"
+        f'<button class="btn so" type="button" data-show="{number}">'
+        f'See {"this guest" if one else "these guests"} in the room</button></div>'
+    )
+
+
+def _priority(plan: ActionPlan, guests: list[dict]) -> tuple[str, int]:
+    """(the Fix first section, number of step checkboxes)."""
+    steps = 0
+    rows = []
+    for n, issue in enumerate(plan.priority):
+        word = _SEVERITY_WORDS.get(issue.severity, issue.severity.capitalize())
+        css = _SEVERITY_CLASSES.get(issue.severity, "min")
+        linked = sorted({g["review"] for g in guests if n in g["issues"]})
+        rows.append(
+            f'<button class="tab {css} so" type="button" data-word="{_e(word)}" '
+            f'aria-expanded="false" aria-controls="p{n}"><span class="ring">'
+            '<svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="21"/>'
+            '<circle class="go" cx="24" cy="24" r="21" pathLength="1"/></svg>'
+            f'<span class="fig">{issue.review_count}</span></span><span><b>{_e(issue.title)}</b>'
+            f"<small>{_e(word)}</small></span></button>\n"
+            f'<section class="panel issue {css}" id="p{n}" {_issue_attributes(issue)}>'
+            f'<h3 class="issue-title">{_e(issue.title)}</h3><p class="why">{_e(word)}. Mentioned in '
+            f'{_plural(issue.review_count, "review")}.</p>'
+            f'{_steps("issue-action", issue.action, steps)}'
+            f'<div class="quotes"><h4>What guests said</h4>{_quotes(issue.quotes)}</div>'
+            f"{_crowd(n, linked)}</section>\n"
+        )
+        steps += len(_sentences(issue.action))
+
+    if plan.priority:
+        intro = ('<p><span class="so"><span class="tally"></span>. </span>Urgent means food safety, '
+                 "or a problem with what you\u2019re known for, even if few people mention it.</p>")
+        body = (f'<div class="desk" id="priority-issues" style="--rows:{len(plan.priority)}">'
+                f'{"".join(rows)}</div>')
+    else:
+        intro = ""
+        body = ('<div id="priority-issues"><p id="no-priority-message">Nothing urgent to fix in this '
+                "period.</p></div>")
+    unsaved = ""
+    if steps:
+        unsaved = ('<p id="unsaved-note" role="status" hidden>'
+                   "Your ticks won\u2019t be kept in this tab.</p>")
+    return (f'<section class="w fix"><div class="fixhead"><h2>Fix these first</h2>{intro}</div>'
+            f"{unsaved}{body}</section>\n"), steps
+
+
+def _strengths(strengths: tuple[Strength, ...], guests: list[dict]) -> str:
+    dishes, pops = [], []
+    for n, s in enumerate(strengths):
+        color = _DISH_COLORS[n % len(_DISH_COLORS)]
+        drawing = _DISH_SVG.format(_DRAWINGS.get(s.category, _DRAWINGS["Other"]))
+        dishes.append(
+            f'<li class="cl {color}"><button class="dish" type="button" aria-expanded="false" '
+            f'aria-controls="d{n}">{drawing}<span class="fig">{s.review_count}</span>'
+            f"<b>{_e(s.title)}</b></button></li>"
+        )
+        show = ""
+        if any(n in g["strengths"] for g in guests):
+            show = (f'<button class="btn so" type="button" data-love="{n}">'
+                    "See these guests in the room</button>")
+        pops.append(
+            f'<section class="pop strength {color}" id="d{n}" data-category="{_e(s.category)}" '
+            f'data-count="{s.review_count}"><div><h3 class="strength-title">{_e(s.title)}</h3>'
+            f'<p class="why">Mentioned in {_plural(s.review_count, "review")}.</p>'
+            f'<h4>How to use it</h4>{_steps("strength-promote", s.promote)}</div>'
+            f'<div><h4>What guests said</h4>{_quotes(s.quotes)}{show}</div></section>\n'
+        )
+    if strengths:
+        many = " many" if len(strengths) > 6 else ""
+        inside = (f'<ul class="pass so{many}">{"".join(dishes)}</ul>'
+                  f'<div class="pops{many}">{"".join(pops)}</div>')
+    else:
+        inside = '<p class="none">No clear strengths found in this period.</p>'
+    return (
+        '<section class="love"><div class="w"><div class="lovehead"><h2>What they\u2019d order again</h2>'
+        '<p class="so">Lift a lid to see how to use each one. The number is how many reviews '
+        f'mention it.</p></div><div id="strengths">{inside}</div></div></section>\n'
+    )
+
+
+def _watch(watch: tuple[Issue, ...]) -> str:
+    rows = "".join(
+        f'<details class="issue" {_issue_attributes(i)}><summary>'
+        f'<h3 class="issue-title">{_e(i.title)}</h3>'
+        f'<span>{_plural(i.review_count, "review")}</span></summary>'
+        f'<div>{_steps("issue-action", i.action)}{_quotes(i.quotes)}</div></details>\n'
+        for i in watch
+    ) or '<p class="none">Nothing on the watch list.</p>'
+    return (
+        '<div class="watchbg"><section class="w watch"><div><h2>Keep an eye on</h2>'
+        f'<p>Smaller things, no rush.</p></div><div id="watch-list">{rows}</div></section></div>\n'
+    )
+
+
+# ---------------------------------------------------------------- the page
+
+def _data(report: Report, guests: list[dict], days: int, per_face: int, steps: int) -> str:
+    def encode(value: dict) -> str:
+        text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        for char in "<>&\u2028\u2029":
+            text = text.replace(char, f"\\u{ord(char):04x}")
+        return _SURROGATE.sub(lambda m: f"\\u{ord(m[0]):04x}", text)
+
+    head = {
+        "start": report.period_start.isoformat(), "days": days, "total": report.total,
+        "sum": sum(r.rating for r in report.reviews), "per_face": per_face, "steps": steps,
+    }
+    body = {
+        "reviews": [{"date": r.date.isoformat(), "rating": r.rating, "text": r.text}
+                    for r in report.reviews],
+        "guests": guests,
+    }
+    digest = hashlib.sha256(encode({**head, **body}).encode("utf-8")).hexdigest()[:16]
+    return encode({**head, "id": digest, **body})
+
+
+@lru_cache(maxsize=None)
+def _asset(filename: str) -> str:
+    return (resources.files(__package__) / filename).read_text(encoding="utf-8")
 
 
 @lru_cache(maxsize=None)
@@ -437,26 +564,68 @@ def _font_css(text: str) -> str:
             continue
         for slug, family, weight in _FONTS:
             try:
-                data = _font_data(f"{slug}-{subset}-wght-normal.woff2")
+                data = _font_data(f"{slug}-{subset}.woff2")
             except OSError:
                 continue  # the page falls back to system fonts
+            weights = f"font-weight:{weight};" if weight else ""
             rules.append(
                 f'@font-face{{font-family:"{family}";src:url(data:font/woff2;base64,{data}) '
-                f'format("woff2");font-weight:{weight};unicode-range:{ranges}}}\n'
+                f'format("woff2");{weights}unicode-range:{ranges}}}\n'
             )
     return "".join(rules)
 
 
+def _style(with_plan: bool) -> str:
+    return _PLAN_CSS.sub(r"\1" if with_plan else "", _asset("report.css"))
+
+
 def render_html(report: Report) -> str:
-    body = _body(report)
-    plan_css = _PLAN_CSS if report.plan is not None else ""
-    parts = [
-        "<!DOCTYPE html>",
+    if len(report.reviews) != report.total:
+        raise InputError(
+            f"report.reviews has {len(report.reviews)} entries but report.total is {report.total}")
+    days = (report.period_end - report.period_start).days + 1
+    order = _topic_order(report)
+    guests = _guests(report, order)
+    rows: dict[tuple[str, str], int] = {}
+    for g in guests:
+        key = (g["category"], g["kind"])
+        rows[key] = rows.get(key, 0) + 1
+    per_face = max(1, -(-max(rows.values(), default=0) // _MAX_FACES))
+
+    plan = report.plan
+    steps = 0
+    body = [_room(report, order, guests, per_face, days), "<main>"]
+    wait = _next_rating(report)
+    lead = f'<p class="lead" id="summary-text">{_e(plan.summary)}</p>' if plan else ""
+    if lead or wait:
+        one = "" if lead and wait else " one"
+        body.append(f'<section class="w gist{one}">{lead}{wait}</section>\n')
+    if plan:
+        fix, steps = _priority(plan, guests)
+        body += [fix, _strengths(plan.strengths, guests), _watch(plan.watch)]
+    note = ("An AI picked the topics and quotes, so read the original reviews before acting "
+            "on a single comment.")
+    if plan:
+        source = "you told us" if plan.type_source == "given" else "worked out from your reviews"
+        note += (f' Restaurant type: <span id="restaurant-type" data-source="{_e(plan.type_source)}">'
+                 f"{_e(plan.restaurant_type)}</span>, {source}.")
+    body.append(f'</main>\n<footer class="w"><p>{note}</p></footer>\n')
+
+    markup = _SURROGATE.sub("\ufffd", "".join(body))
+    data = _data(report, guests, days, per_face, steps)
+    script = _asset("report.js")
+    digest = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode("ascii")
+    title = _SURROGATE.sub("\ufffd", _e(report.restaurant_name))
+    policy = (f"default-src 'none'; script-src 'sha256-{digest}'; style-src 'unsafe-inline'; "
+              "font-src data:; img-src data:; base-uri 'none'; form-action 'none'")
+    return "".join((
+        "<!DOCTYPE html>\n",
         '<html lang="en"><head><meta charset="utf-8">',
+        f'<meta http-equiv="Content-Security-Policy" content="{policy}">\n',
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
-        f"<title>Review insights: {_e(report.restaurant_name)}</title>",
-        f"<style>{_font_css(body)}{_CSS}{plan_css}</style></head><body><main>",
-        body,
-        "</main></body></html>",
-    ]
-    return "\n".join(parts) + "\n"
+        f"<title>Review insights: {title}</title>\n",
+        f"<style>{_font_css(markup + data)}{_style(plan is not None)}</style></head><body>\n",
+        markup,
+        f'<script type="application/json" id="report-data">{data}</script>\n',
+        f"<script>{script}</script></body></html>\n",
+    ))

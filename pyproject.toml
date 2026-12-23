@@ -17,7 +17,7 @@ dev = ["pytest"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-review_insights = ["fonts/*"]
+review_insights = ["fonts/*", "report.css", "report.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
