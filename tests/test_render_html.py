@@ -36,8 +36,9 @@ def test_ac13_avg_two_decimals(avg, exp):
 def test_contract_name_and_period():
     root = parse_html(render_html(make_report()))
     assert txt(root, "restaurant-name") == "Pho Corner"
-    p = txt(root, "period")
-    assert "2026-11-01" in p and "2026-11-30" in p
+    period = by_id(root, "period")
+    assert " ".join(period.text().split()) == "November 1, 2026 to November 30, 2026"
+    assert [n.attrs.get("datetime") for n in period.walk() if n.tag == "time"] == ["2026-11-01", "2026-11-30"]
 
 
 def test_ac14_category_elements():
@@ -47,8 +48,8 @@ def test_ac14_category_elements():
             [b.text().strip() for b in blockquotes(c)]) for c in cats]
     assert got == [
         ("praise", "Food", "3", ["pho was incredible", "great broth", "yum"]),
-        ("praise", "Service", "1", ["kind staff"]),
         ("complaint", "Wait time", "2", ["waited 45 minutes", "slow"]),
+        ("praise", "Service", "1", ["kind staff"]),
         ("complaint", "Price/Value", "1", ["pricey"]),
     ]
 

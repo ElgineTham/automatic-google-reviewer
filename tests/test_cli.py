@@ -40,8 +40,9 @@ def test_ac16_success(write_csv, tmp_path, capsys):
     assert txt(root, "count-total") == "2"
     assert txt(root, "count-positive") == "1" and txt(root, "count-negative") == "1"
     assert txt(root, "avg-rating") == "3.50"
-    p = txt(root, "period")
-    assert "2026-11-01" in p and "2026-11-30" in p
+    period = by_id(root, "period")
+    assert " ".join(period.text().split()) == "November 1, 2026 to November 30, 2026"
+    assert [n.attrs.get("datetime") for n in period.walk() if n.tag == "time"] == ["2026-11-01", "2026-11-30"]
     cats = categories(root)
     assert [(c.attrs["data-kind"], c.attrs["data-category"]) for c in cats] == [
         ("praise", "Food"), ("complaint", "Wait time")]
@@ -67,7 +68,8 @@ def test_contract_defaults_out_name_days(write_csv, tmp_path, monkeypatch, capsy
     root = parse_html(out.read_text(encoding="utf-8"))
     assert txt(root, "restaurant-name") == "Restaurant"
     assert txt(root, "count-total") == "2"
-    assert str(today) in txt(root, "period")
+    times = [n for n in by_id(root, "period").walk() if n.tag == "time"]
+    assert [n.attrs.get("datetime") for n in times] == [str(today - dt.timedelta(days=29)), str(today)]
 
 
 def test_contract_days_option(write_csv, tmp_path):

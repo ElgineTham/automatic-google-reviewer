@@ -16,5 +16,8 @@ dev = ["pytest"]
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+review_insights = ["fonts/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

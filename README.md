@@ -86,9 +86,9 @@ A bad date or rating stops the run with an error that names the data row, for ex
 
 ## The action plan
 
-At the top of the report, before the praise and complaint lists, is an action plan written for a busy owner. After the reviews are analyzed, one more AI call reads every mention and writes: a short summary, the issues to fix with a specific suggested action for each, and the strengths worth promoting (for example in Google replies, the menu or signage).
+Near the top of the report, before the topic by topic section, is an action plan written for a busy owner. After the reviews are analyzed, one more AI call reads every mention and writes: a short summary, the issues to fix with a specific suggested action for each, and the strengths worth promoting (for example in Google replies, the menu or signage).
 
-Issues are ranked by how serious they are for this kind of restaurant, not only by how often they come up:
+Issues are ranked by how serious they are for this kind of restaurant, not only by how often they come up. The report labels the three levels **Urgent**, **Important** and **Minor**:
 
 - **Critical**: food safety or hygiene (off smell, not fresh, raw, hair, illness), or a failure of what the restaurant is known for (not-fresh fish at a sushi place, soggy fried chicken, a coffee that is not hot, dry or rubbery beef in a beef soup). One review is enough to put a critical issue under **Fix first**.
 - **Major**: real problems such as long waits, rude or slow service, poor value, wrong orders, dirty tables. Under **Fix first** only if at least 2 different reviews mention it.
@@ -99,13 +99,15 @@ The AI writes the wording and judges severity. The code decides placement, count
 
 ## What the report contains
 
-- The action plan (see above): summary, Fix first, Keep an eye on, strengths to promote.
-- Restaurant name and the period covered (both dates included).
-- Number of reviews: total, positive (4 to 5 stars), neutral (3 stars), negative (1 to 2 stars), and the average rating.
-- **Praise** and **complaints**, each grouped into fixed categories, sorted by how many reviews mention them. Each category shows up to three recent example quotes.
+- Restaurant name, the period covered (both dates included), the average rating and the number of reviews.
+- The action plan (see above): summary, Fix first, Keep an eye on, What customers love. Click a row to see the steps and the quotes. Only the first Fix first issue starts open.
+- Number of positive (4 to 5 stars), neutral (3 stars) and negative (1 to 2 stars) reviews, with a bar.
+- **Topic by topic**: for each fixed category, a bar for complaints and a bar for praise. The busiest topics come first and Other is last. Open a topic to see up to three recent example quotes for each side.
 - A count means the number of different reviews that mention the topic. A 5-star review can still contain a complaint, and it is counted as one.
 
-The report is a single HTML file. It has no scripts and loads nothing from the internet, so you can email it or open it offline.
+The report is a single HTML file. It has no scripts and loads nothing from the internet, so you can email it or open it offline. It also has a layout for printing.
+
+The report embeds the Bricolage Grotesque and Literata fonts, both under the SIL Open Font License (license texts in `src/review_insights/fonts/`).
 
 ### Fixed categories
 

@@ -1251,17 +1251,20 @@ def render_with(plan, **kw):
 def test_ac75_required_ids_in_order_before_categories():
     html = render_with(mk_plan())
     root = parse_html(html)
-    ids = ["summary-text", "restaurant-type", "priority-issues", "watch-list", "strengths"]
+    ids = ["summary-text", "priority-issues", "watch-list", "strengths"]
     nodes = [by_id(root, i) for i in ids]
     assert all(n is not None for n in nodes)
     all_nodes = list(root.walk())
     positions = [all_nodes.index(n) for n in nodes]
-    assert positions == sorted(positions) and len(set(positions)) == 5
+    assert positions == sorted(positions) and len(set(positions)) == 4
     first_cat = all_nodes.index(categories(root)[0])
     assert max(positions) < first_cat
     # strengths section ends before the first category too (children precede category element)
     strength_last = max(all_nodes.index(n) for n in by_id(root, "strengths").walk())
     assert strength_last < first_cat
+    # Amendment 6: restaurant-type moved to the footer, after the topics
+    last_cat = all_nodes.index(categories(root)[-1])
+    assert all_nodes.index(by_id(root, "restaurant-type")) > last_cat
 
 
 def test_ac75_existing_ids_still_present_with_plan():
@@ -1537,6 +1540,12 @@ PLAN_ONLY_MARKUP = ('class="issue"', 'class="strength"', "summary-text", "restau
                     "issue-action")
 
 
+def _without_data_payloads(html):
+    """Drop only the base64 payload of data: URIs, so font bytes can't match a token by chance."""
+    import re
+    return re.sub(r"""(data:[^,"'()<>\s]*;base64,)[A-Za-z0-9+/=]+""", r"\1", html, flags=re.I)
+
+
 @pytest.mark.parametrize("empty", [False, True])
 def test_ac77_plan_none_has_no_plan_markup_or_css(empty):
     from review_insights import CategoryStat
@@ -1545,7 +1554,7 @@ def test_ac77_plan_none_has_no_plan_markup_or_css(empty):
     else:
         rep = make_report(praise=(CategoryStat("Food", 2, ("yum", "nice")),),
                           complaints=(CategoryStat("Wait time", 1, ("slow",)),))
-    html = render_html(rep)
+    html = _without_data_payloads(render_html(rep))
     low = html.lower()
     css = _style_text(html).lower()
     for tok in PLAN_ONLY_MARKUP:
@@ -1553,7 +1562,7 @@ def test_ac77_plan_none_has_no_plan_markup_or_css(empty):
     for tok in PLAN_ONLY_CSS:
         assert tok not in css, tok
     # sanity: with a plan the markers do appear (guards against a vacuous check)
-    with_plan = render_html(make_report(plan=mk_plan()))
+    with_plan = _without_data_payloads(render_html(make_report(plan=mk_plan())))
     assert "priority-issues" in with_plan
     assert any(t in _style_text(with_plan).lower() for t in PLAN_ONLY_CSS)
 

@@ -420,6 +420,54 @@ The prompts may also describe the new object shape. They must still meet every e
 - AC-85: `stop_reason="refusal"` on any of the three methods → `ExtractionError` containing `refused`. `stop_reason="max_tokens"` still gives `cut off`.
 - AC-86: Every earlier criterion (AC-1 to AC-79) still holds, and all existing tests pass unchanged. Tests that assert the exact `create` kwargs may be updated only to allow the added `output_config`.
 
+### Amendment 6: report redesign (bold poster style)
+
+Goal: a busy owner sees what to fix first in a few seconds and opens only the details they want. Only the look and structure of `render_html` change. The data, counts, prompts, CLI and web app stay the same. Reports already saved keep their old look. Approved visual reference: `specs/report-redesign-mockup.html`. Match its colors, type, spacing, wording, phone layout and print layout.
+
+**Contract.** Every earlier HTML rule still holds (ids, classes, data attributes, escaping, determinism, no `<script>`, nothing loaded from outside) except where this section replaces it.
+
+- **Page order:** `restaurant-name`, `period`, `avg-rating` and `count-total`; then `summary-text` (with a plan) and the positive, neutral and negative counts with their bar; Fix first (`priority-issues`); Keep an eye on (`watch-list`); What customers love (`strengths`); Topic by topic (`id="topics"`); footer, which holds `restaurant-type` (with a plan) and the AI note.
+- **Restaurant type position:** `restaurant-type` moves to the footer. This replaces the AC-75 rule that it comes before `priority-issues`. The order of the other plan ids is unchanged. The footer says the type was "worked out from your reviews" when detected and "you told us" when given.
+- **Dates (replaces the ISO text rule for `period`):** `id="period"` contains two `<time>` elements. Each has `datetime="YYYY-MM-DD"` and text like `September 23, 2026` (English month name, no leading zero). Its collapsed text is `<start> to <end>`.
+- **Expandable rows:** every `class="issue"` and `class="strength"` element is a `<details>` whose first child is a `<summary>` holding the review count (`1 review`, `5 reviews`) and the title. The action or promote text and the quotes are outside the `<summary>`.
+- **What starts open:** only the first issue in `priority-issues` has `open`. Every other issue and strength starts closed.
+- **Severity words:** each issue in `priority-issues` shows `Urgent` (critical), `Important` (major) or `Minor` (minor) inside its `<summary>`. `data-severity` keeps its original value. Watch issues show no severity word.
+- **Colors:** Urgent is a solid red bar with pale red details, Important is yellow, Keep an eye on is blue, What customers love is green. A Minor issue in `priority-issues` uses the pale blue. Color is never the only signal.
+- **Steps:** `issue-action` and `strength-promote` elements are `<ul>` lists with one `<li>` per sentence. A sentence ends at `.`, `!` or `?`, optionally followed by a closing quote or bracket, then whitespace, then a capital letter (optionally after an opening quote or bracket). These never end a sentence: abbreviations with inner dots (`p.m.`, `a.m.`, `e.g.`, `i.e.`) and `Mr.`, `Mrs.`, `Ms.`, `Dr.`, `St.`. No text is lost: the element's text with whitespace collapsed equals the original with whitespace collapsed. The boxes beside steps are drawn with CSS; there are no `<input>` elements.
+- **Featured quote:** What customers love shows one large quote in `<blockquote id="featured-quote">`, outside `id="strengths"`. It is the longest quote of the first strength that is 80 characters or shorter (the first one if tied). If there is none, the element is absent. The quote also stays in its strength.
+- **Topic by topic (replaces the "all praise before all complaints" order rule):** `id="topics"` contains one `<details class="topic" data-category="...">` per distinct category in `praise` or `complaints`. Its `<summary>` shows the category, the complaint count and the praise count (`0` when missing), with a red bar to the left and a green bar to the right of one shared line. All bars use one scale. Inside, the complaint `class="category"` element comes first, then the praise one. A `category` element exists only when its `CategoryStat` exists, with the same attributes and quotes as before. A missing side shows a short "None in these reviews" note.
+- **Topic order:** by complaint count plus praise count, highest first. `Other` is always last. Ties keep the order of first appearance in `praise`, then `complaints`.
+- **Topics start** closed when there is a plan and open when `plan=None`. If both lists are empty, `id="topics"` is absent.
+- **Name styling:** if the first word of the name has 14 characters or fewer, it gets the red offset print, made with CSS (`data-text`), so `restaurant-name` text is still exactly the name. Names over 40 characters use a smaller heading (the 34-character sample name keeps the mockup size). No name, title, quote or step causes sideways scrolling, even one 200-character word.
+- **Fonts:** Bricolage Grotesque and Literata (both SIL Open Font License) are shipped inside the package with their license texts and embedded in the page as `data:` fonts. Latin is always embedded. Latin Extended and Vietnamese are embedded only when the report's text has characters in those ranges. The page still works with system fonts if embedding fails. A normal English report is under 250 KB.
+- **Print:** an `@media print` rule shows every Fix first issue in full, the other two lists as titles only, and the topic chart. Topic quotes print only when `plan=None`.
+- **Accessibility:** visible keyboard focus on every `<summary>`, text contrast at least 4.5:1, works at 360 px wide, and `prefers-reduced-motion` turns transitions off.
+- **Empty states:** with an empty priority list, Fix first shows `no-priority-message` and no severity explanation. An empty watch list or strengths list shows a short note. With `total == 0`, `empty-message` is shown and the bar is not.
+
+**Replaces AC-77:** a `plan=None` report uses the new base style but contains no plan markup or plan-only CSS (the tokens the existing tests forbid). It no longer has to be byte-identical to the output before Amendment 3.
+
+**Tests:** existing tests may change only where this section replaces a rule (dates, `restaurant-type` position, category order). Everything else must pass unchanged.
+
+**Acceptance criteria**
+- AC-87: With 3 priority issues, 2 watch issues and 2 strengths, all 7 are `<details>`; only the first priority issue has `open`.
+- AC-88: Each row's first child is a `<summary>` containing the title and `1 review` or `5 reviews` (whitespace collapsed). The action or promote text and the blockquotes are not in it.
+- AC-89: Priority issues with severity critical, major and minor show `Urgent`, `Important` and `Minor` in their summaries. `data-severity` is unchanged. A watch issue shows none of these words as a label.
+- AC-90: Steps. `"Warm each bowl. Ladle the soup last."` gives 2 `<li>`. `"Quote 'the real thing'. Add a video."` gives 2. `"Say 'Welcome back.' Then seat them."` gives 2. `"Open at 5 p.m. Friday and Saturday."` gives 1. `"Ask Dr. Lee about it."` gives 1. `"Add a host"` gives 1. An empty string causes no crash. The collapsed text always equals the original.
+- AC-91: Step text, featured quote and first name word containing `<script>alert(1)</script>` or `"onmouseover=` are escaped, also across a sentence split.
+- AC-92: For `praise` Food 3, Service 1 and `complaints` Wait time 2, Service 4, Other 9, the topics are Service, Food, Wait time, Other. Service has a complaint `category` element and then a praise one. Food's summary shows `0` complaints and `3` praise.
+- AC-93: Topics have no `open` with a plan and all have `open` when `plan=None`. With both lists empty, `id="topics"` is absent.
+- AC-94: `period` for 2026-11-01 to 2026-11-30 has collapsed text `November 1, 2026 to November 30, 2026` and `<time>` values `2026-11-01` and `2026-11-30`.
+- AC-95: Featured quote. Quotes of 10, 80 and 81 characters pick the 80-character one. Only an 81-character quote gives no element. No strengths gives no element.
+- AC-96: An empty priority list shows `no-priority-message` and no issue is open. `total == 0` shows `empty-message` and `N/A`, with and without a plan.
+- AC-97: The output has an `@media print` rule and no `<input>`, `<script`, or outside `src`, `href` or CSS `url()`. Every CSS `url()` starts with `data:`.
+- AC-98: Embedded fonts. An English report has exactly 2 `@font-face` rules and is under 250,000 bytes. Restaurant name `Quán Phở` gives more than 2 `@font-face` rules. The font files and license texts are included in a built wheel.
+- AC-99: `restaurant-name` text is exact for a one-word name, a name of several words, a name with a first word over 14 characters, and a 200-character single word.
+- AC-101: Bar scale. The `topics` element's inline `style` sets `--bad-fr:<number>fr` and `--good-fr:<number>fr` (both above 0). In each topic summary, `<span class="half bad">` (complaints) comes before `<span class="half good">` (praise). Each holds one `<i style="--v:<number>">` when its count is above 0, and none when it is 0. A bar's drawn length is `--v` times its own side's `fr` number, and that value divided by the count is the same for every bar in the report, within 2%.
+- AC-102: Summary bar. `<div class="split">` holds three spans with classes `p`, `n` and `g`, whose inline `flex` values are the positive, neutral and negative counts. It is absent when `total == 0`, with and without a plan.
+- AC-103: Print and focus rules. The CSS has a `summary:focus-visible` rule with a visible `outline`. With a plan, the `@media print` rules include one for `.fix details::details-content` that sets `content-visibility:visible`, and `priority-issues` sits inside an element with class `fix`.
+- AC-104 (checked in Chrome): the `Complaints` and `Praise` headings never break inside a word, and 4-digit topic counts don't touch the plus or minus mark, at 320, 360 and 1280 px, whichever side has more reviews. Opened topic quotes have the same spacing as the mockup.
+- AC-100 (checked in Chrome by the test-reviewer): matches the mockup at 1280 px and 360 px wide; no sideways scrolling with hostile long text; rows open and close inside the web app's `sandbox=""` frame with the fonts loaded; the sample report prints on 3 pages.
+
 ## Out of scope
 - Importing from Google Takeout, the Google Business Profile API, the Places API, or the UC San Diego dataset (roadmap; would be separate converters to this CSV format).
 - Keyword-rule fallback or any analysis without an API key.
