@@ -196,6 +196,8 @@ The web app needs a login. Restaurant owners open the **Sign up** tab and enter 
 
 2. Log in as the admin and click **Approval requests**. **Approve** a request, or type a reason and click **Reject**. A rejected owner sees the reason when they try to log in and can apply again from the Sign up tab. Click **Owners** to see every owner account with its status, sign-up date, number of finished reports, the date of the last one and the count for this month. The only thing you can change there is an owner's monthly limit (**Change limit**), and it shows nothing from inside the reports.
 
+   Click **Dashboard** to see this month at a glance (Seattle time): owners waiting for approval, approved owners, and reports finished, failed and running. Below are the 20 newest reports with their failure reasons, with a **Failed only** filter. It updates when you open it, change the filter or click **Refresh**, and shows nothing from inside the reports. Dates everywhere in the app are Seattle dates. Specification: `specs/admin-dashboard.md`.
+
 3. If someone forgets their password, reset it from the terminal (works for any account, and logs that user out everywhere):
 
    ```bash

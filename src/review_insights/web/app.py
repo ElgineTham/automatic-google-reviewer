@@ -550,6 +550,36 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
             owners.append(owner)
         return owners
 
+    def overview(status: str) -> dict:
+        """This month's totals and the newest reports, all read from one snapshot."""
+        month_start, month_end, resets_on = _month(clock())
+        only = " WHERE r.status='failed'" if status == "failed" else ""
+        conn = db()
+        try:
+            # One read transaction: a report can't finish between these queries.
+            conn.execute("BEGIN")
+            owners = dict.fromkeys(("approved", "pending", "rejected"), 0)
+            owners.update(conn.execute(
+                "SELECT status, COUNT(*) FROM users WHERE role='owner' GROUP BY status").fetchall())
+            reports = dict.fromkeys(("done", "failed", "running"), 0)
+            # The join leaves out reports made before accounts existed.
+            reports.update(conn.execute(
+                "SELECT r.status, COUNT(*) FROM reports r JOIN users u ON u.id = r.owner_id "
+                "WHERE r.created_at >= ? AND r.created_at < ? GROUP BY r.status",
+                (month_start, month_end)).fetchall())
+            recent = conn.execute(
+                "SELECT r.id, u.role AS account, "
+                "CASE WHEN u.role='owner' THEN u.business_name END AS business_name, u.email, "
+                "r.status, CASE WHEN r.status='failed' THEN r.error END AS error, "
+                "r.review_count, r.created_at, r.finished_at "
+                f"FROM reports r JOIN users u ON u.id = r.owner_id{only} "
+                "ORDER BY r.created_at DESC, r.id DESC LIMIT 20").fetchall()
+        finally:
+            conn.close()
+        month = resets_on - datetime.timedelta(days=1)
+        return {"month": f"{month:%Y-%m}", "owners": owners, "reports": reports,
+                "recent": [dict(row) for row in recent]}
+
     def set_limit(raw_id: str, body) -> dict:
         uid = parse_id(raw_id)
         conn = db()
@@ -646,6 +676,15 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
         if err:
             return err
         return await run_in_threadpool(owners_list)
+
+    @app.get("/api/admin/overview")
+    async def admin_overview(request: Request, status: str = "all"):
+        _, err = await require_admin(request)
+        if err:
+            return err
+        if status not in ("all", "failed"):
+            return _error(400, "status must be all or failed.")
+        return await run_in_threadpool(overview, status)
 
     @app.put("/api/admin/owners/{owner_id}/limit")
     async def admin_owner_limit(request: Request, owner_id: str):
