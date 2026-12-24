@@ -88,6 +88,9 @@ def init_schema(path) -> None:
             conn.execute("ALTER TABLE reports ADD COLUMN owner_id INTEGER")
         if "reviews_saved" not in cols:
             conn.execute("ALTER TABLE reports ADD COLUMN reviews_saved INTEGER NOT NULL DEFAULT 0")
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(users)")]
+        if "report_limit" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN report_limit INTEGER NOT NULL DEFAULT 5")
         conn.commit()
     finally:
         conn.close()

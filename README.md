@@ -194,7 +194,7 @@ The web app needs a login. Restaurant owners open the **Sign up** tab and enter 
    .venv/bin/python -m review_insights.web.admin create-admin --email you@example.com
    ```
 
-2. Log in as the admin and click **Approval requests**. **Approve** a request, or type a reason and click **Reject**. A rejected owner sees the reason when they try to log in and can apply again from the Sign up tab. Click **Owners** to see every owner account with its status, sign-up date, number of finished reports and the date of the last one. The list is read-only and shows nothing from inside the reports.
+2. Log in as the admin and click **Approval requests**. **Approve** a request, or type a reason and click **Reject**. A rejected owner sees the reason when they try to log in and can apply again from the Sign up tab. Click **Owners** to see every owner account with its status, sign-up date, number of finished reports, the date of the last one and the count for this month. The only thing you can change there is an owner's monthly limit (**Change limit**), and it shows nothing from inside the reports.
 
 3. If someone forgets their password, reset it from the terminal (works for any account, and logs that user out everywhere):
 
@@ -203,6 +203,10 @@ The web app needs a login. Restaurant owners open the **Sign up** tab and enter 
    ```
 
 Both commands accept `--db PATH` (default `data/app/app.db`). Passwords are stored as scrypt hashes. Sessions last 30 days. After 5 wrong passwords for one email within 15 minutes, that email is locked for 15 minutes. Specification: `specs/web-accounts.md`.
+
+### Monthly report limit
+
+Each owner can make 5 reports in a calendar month (Seattle time), so no one can use up the AI credit. The page shows how many are left, and at zero the **Generate report** button is disabled until the 1st. Failed reports don't count, and unused ones don't carry over. The admin can set any owner's limit from 1 to 100 under **Owners**. Admin accounts have no limit, and reply drafts are not limited. Specification: `specs/monthly-report-limit.md`.
 
 ### Reply drafts
 

@@ -11,6 +11,7 @@ import threading
 import time
 from contextlib import closing
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
@@ -32,6 +33,9 @@ BUSY_MESSAGE = "A report is already being generated. Try again when it finishes.
 NOT_FOUND_MESSAGE = "Report not found."
 RESTART_MESSAGE = "Interrupted by server restart."
 UNEXPECTED_MESSAGE = "Unexpected error while generating the report."
+OWNER_NOT_FOUND_MESSAGE = "Owner not found."
+LIMIT_MESSAGE = "Enter a whole number from 1 to 100."
+SEATTLE = ZoneInfo("America/Los_Angeles")  # report months are Seattle calendar months
 
 MAX_STEP = 999
 # A report runs its own script, but cut off from the app's origin, login and data.
@@ -51,8 +55,12 @@ class _ApiError(Exception):
         self.message = message
 
 
-def _now() -> str:
-    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+def _month(ts: float) -> tuple[str, str, datetime.date]:
+    """The Seattle month holding `ts`: its start and end as stored UTC text, and next month's 1st."""
+    local = datetime.datetime.fromtimestamp(ts, SEATTLE)
+    start = datetime.datetime(local.year, local.month, 1, tzinfo=SEATTLE)
+    end = (start + datetime.timedelta(days=32)).replace(day=1)
+    return accounts.fmt_time(start.timestamp()), accounts.fmt_time(end.timestamp()), end.date()
 
 
 def _error(status: int, message: str) -> JSONResponse:
@@ -66,14 +74,18 @@ def _row_to_report(row: sqlite3.Row) -> dict:
 class _Store:
     """SQLite access; a fresh connection per call keeps it thread-safe."""
 
-    def __init__(self, path):
+    def __init__(self, path, clock):
         self.path = str(path)
+        self.clock = clock
         accounts.init_schema(path)
         with self._conn() as conn:
             conn.execute(
                 "UPDATE reports SET status='failed', error=?, finished_at=? WHERE status='running'",
-                (RESTART_MESSAGE, _now()),
+                (RESTART_MESSAGE, self._now()),
             )
+
+    def _now(self) -> str:
+        return accounts.fmt_time(self.clock())
 
     def _conn(self):
         conn = sqlite3.connect(self.path, timeout=30)
@@ -87,7 +99,7 @@ class _Store:
                 "status, error, review_count, skipped_count, created_at, finished_at, owner_id) "
                 "VALUES (?, ?, ?, ?, ?, 'running', NULL, ?, ?, ?, NULL, ?)",
                 (f["restaurant_name"], f["restaurant_type"], f["file_name"], f["end_date"],
-                 f["days"], f["review_count"], f["skipped_count"], _now(), owner_id),
+                 f["days"], f["review_count"], f["skipped_count"], self._now(), owner_id),
             )
             return cur.lastrowid
 
@@ -95,7 +107,7 @@ class _Store:
         with self._conn() as conn:
             conn.execute(
                 "UPDATE reports SET status=?, error=?, html=?, finished_at=? WHERE id=?",
-                (status, error, html, _now(), report_id),
+                (status, error, html, self._now(), report_id),
             )
 
     def finish_done(self, report_id: int, html: str, negatives) -> None:
@@ -104,7 +116,7 @@ class _Store:
             conn.execute(
                 "UPDATE reports SET status='done', error=NULL, html=?, finished_at=?, "
                 "reviews_saved=1 WHERE id=?",
-                (html, _now(), report_id),
+                (html, self._now(), report_id),
             )
             conn.executemany(
                 "INSERT INTO saved_reviews (report_id, date, rating, text) VALUES (?, ?, ?, ?)",
@@ -245,7 +257,7 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
                frontend_dir=None, now=None,
                secure_cookies: bool = False) -> FastAPI:
     clock = now or time.time
-    store = _Store(db_path)
+    store = _Store(db_path, clock)
     factory = extractor_factory or (lambda: ClaudeExtractor())
     state_lock = threading.Lock()
     state = {"busy": False}
@@ -292,14 +304,47 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
         finally:
             release()
 
-    def handle_post(form, owner_id: int) -> JSONResponse:
+    def usage(user) -> dict:
+        start, end, resets_on = _month(clock())
+        conn = db()
+        try:
+            used = conn.execute(
+                "SELECT COUNT(*) FROM reports WHERE owner_id=? AND status IN ('done', 'running') "
+                "AND created_at >= ? AND created_at < ?", (user["id"], start, end)).fetchone()[0]
+            limit = None
+            if user["role"] == "owner":
+                limit = conn.execute("SELECT report_limit FROM users WHERE id=?",
+                                     (user["id"],)).fetchone()[0]
+        finally:
+            conn.close()
+        return {"used": used, "limit": limit,
+                "remaining": None if limit is None else max(limit - used, 0),
+                "resets_on": resets_on.isoformat()}
+
+    def check_limit(user) -> None:
+        """Raises _ApiError(429) for an owner with no reports left this month."""
+        current = usage(user)
+        if current["remaining"] != 0:
+            return
+        limit = current["limit"]
+        reset = datetime.date.fromisoformat(current["resets_on"])
+        month = reset - datetime.timedelta(days=1)
+        reports = "your 1 report" if limit == 1 else f"all {limit} reports"
+        raise _ApiError(429, f"You've used {reports} for {month:%B}. "
+                             f"You can make more on {reset:%B} {reset.day}.")
+
+    def handle_post(form, user) -> JSONResponse:
+        owner_id = user["id"]
         fields = _validate(form)
+        check_limit(user)
         with state_lock:
             if state["busy"]:
                 raise _ApiError(409, BUSY_MESSAGE)
             state["busy"] = True
         started = False
         try:
+            # Again while holding the slot: another report may have finished since the check above.
+            check_limit(user)
             result = _convert(fields["data"], fields["ext"])
             try:
                 extractor = factory()
@@ -478,13 +523,21 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
         finally:
             conn.close()
 
-    def owners_list() -> list[dict]:
+    def owners_list(owner_id: int | None = None) -> list[dict]:
+        """Every owner, or just `owner_id`, with report counts from one grouped query."""
+        month_start, month_end, _ = _month(clock())
+        only = "" if owner_id is None else " AND u.id = ?"
         conn = db()
         try:
             rows = conn.execute(
-                "SELECT u.*, COUNT(r.id) AS report_count, MAX(r.created_at) AS last_report_at "
-                "FROM users u LEFT JOIN reports r ON r.owner_id = u.id AND r.status='done' "
-                "WHERE u.role='owner' GROUP BY u.id ORDER BY u.created_at DESC, u.id DESC"
+                "SELECT u.*, "
+                "COUNT(CASE WHEN r.status='done' THEN 1 END) AS report_count, "
+                "MAX(CASE WHEN r.status='done' THEN r.created_at END) AS last_report_at, "
+                "COUNT(CASE WHEN r.created_at >= ? AND r.created_at < ? THEN 1 END) AS month_count "
+                "FROM users u LEFT JOIN reports r "
+                "ON r.owner_id = u.id AND r.status IN ('done', 'running') "
+                f"WHERE u.role='owner'{only} GROUP BY u.id ORDER BY u.created_at DESC, u.id DESC",
+                (month_start, month_end) + (() if owner_id is None else (owner_id,)),
             ).fetchall()
         finally:
             conn.close()
@@ -492,9 +545,28 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
         for row in rows:
             owner = accounts.request_object(row)
             del owner["decided_at"]
-            owner.update(report_count=row["report_count"], last_report_at=row["last_report_at"])
+            owner.update(report_count=row["report_count"], last_report_at=row["last_report_at"],
+                         month_count=row["month_count"], report_limit=row["report_limit"])
             owners.append(owner)
         return owners
+
+    def set_limit(raw_id: str, body) -> dict:
+        uid = parse_id(raw_id)
+        conn = db()
+        try:
+            row = None
+            if uid is not None:
+                row = conn.execute("SELECT id FROM users WHERE id=? AND role='owner'", (uid,)).fetchone()
+            if row is None:
+                raise _ApiError(404, OWNER_NOT_FOUND_MESSAGE)
+            limit = body.get("limit") if isinstance(body, dict) else None
+            if type(limit) is not int or not 1 <= limit <= 100:
+                raise _ApiError(400, LIMIT_MESSAGE)
+            conn.execute("UPDATE users SET report_limit=? WHERE id=?", (limit, uid))
+            conn.commit()
+        finally:
+            conn.close()
+        return owners_list(uid)[0]
 
     def decide(raw_id: str, approve: bool, read_reason) -> JSONResponse:
         uid = parse_id(raw_id)
@@ -575,6 +647,24 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
             return err
         return await run_in_threadpool(owners_list)
 
+    @app.put("/api/admin/owners/{owner_id}/limit")
+    async def admin_owner_limit(request: Request, owner_id: str):
+        _, err = await require_admin(request)
+        if err:
+            return err
+        try:
+            body = await request.json()
+        except Exception:
+            body = None
+        return await run_in_threadpool(set_limit, owner_id, body)
+
+    @app.get("/api/usage")
+    async def get_usage(request: Request):
+        user = await run_in_threadpool(session_user, request)
+        if user is None:
+            return not_logged_in()
+        return await run_in_threadpool(usage, user)
+
     @app.post("/api/admin/requests/{request_id}/approve")
     async def admin_approve(request: Request, request_id: str):
         _, err = await require_admin(request)
@@ -611,7 +701,7 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
         except Exception:
             return _error(400, "Invalid request.")
         try:
-            return await run_in_threadpool(handle_post, form, user["id"])
+            return await run_in_threadpool(handle_post, form, user)
         finally:
             await form.close()
 

@@ -19,6 +19,8 @@ function ownerObj(over: Record<string, unknown> = {}) {
     created_at: "2026-12-10T12:30:00Z",
     report_count: 2,
     last_report_at: "2026-12-15T12:00:00Z",
+    month_count: 0,
+    report_limit: 5,
     ...over,
   };
 }

@@ -22,7 +22,7 @@ from test_web_auth import (  # noqa: E402,F401
 
 URL = "/api/admin/owners"
 KEYS = {"id", "email", "business_name", "business_address", "status", "reason", "created_at",
-        "report_count", "last_report_at"}
+        "report_count", "last_report_at", "month_count", "report_limit"}
 REPORT_FIELDS = {"id", "restaurant_name", "restaurant_type", "file_name", "end_date", "days",
                  "status", "error", "review_count", "skipped_count", "created_at", "finished_at"}
 
@@ -120,7 +120,7 @@ def test_ac1_three_owners_exact_objects_newest_first(env, clock):
     def obj(i, email, name, addr, status, reason, t):
         return {"id": i, "email": email, "business_name": name, "business_address": addr,
                 "status": status, "reason": reason, "created_at": iso(t),
-                "report_count": 0, "last_report_at": None}
+                "report_count": 0, "last_report_at": None, "month_count": 0, "report_limit": 5}
 
     rows = owners(env)
     assert rows == [
@@ -386,6 +386,7 @@ def test_ac13_reapplication_is_pending_with_new_date(env, clock):
         "id": a, "email": OWNER_EMAIL, "business_name": "New Name",
         "business_address": "2 New St", "status": "pending", "reason": None,
         "created_at": iso(1_000_900), "report_count": 0, "last_report_at": None,
+        "month_count": 0, "report_limit": 5,
     }
 
 

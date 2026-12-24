@@ -117,6 +117,13 @@ button.primary {
   cursor: pointer;
 }
 
+.submit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+
 button.primary:hover:not(:disabled) {
   background: var(--accent-dark);
 }
@@ -291,13 +298,24 @@ button.primary:disabled {
 /* Email holds a 32-character address on one line; business takes the rest */
 .owners th:nth-child(2) { width: 17.5rem; }
 .owners th:nth-child(3), .owners th:nth-child(4), .owners th:nth-child(6) { width: 6rem; }
-.owners th:nth-child(5) { width: 5.75rem; }
+.owners th:nth-child(5) { width: 9rem; }
 .page:has(.owners-panel) { max-width: 1100px; }
 .o-name, .o-status { font-weight: 600; }
 .o-note { color: var(--muted); }
 .o-approved { color: var(--ok); }
 .o-rejected { color: var(--bad); }
 .o-fixed { white-space: nowrap; }
+.o-limit { display: grid; justify-items: start; gap: 0.35rem; margin-top: 0.35rem; }
+.o-reached { display: block; font-weight: 600; color: var(--bad); }
+.o-editor, .o-editor label { display: grid; gap: 0.35rem; }
+.o-editor { justify-self: stretch; }
+.o-editor input[type="number"] { max-width: 7rem; padding: 0.35rem 0.5rem; }
+.o-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+
+/* The narrowest table: long emails wrap so the business name keeps some room */
+@media (min-width: 861px) and (max-width: 1000px) {
+  .owners th:nth-child(2) { width: 13rem; }
+}
 
 @media (max-width: 860px) {
   .owners, .owners tbody, .owners tr { display: block; }

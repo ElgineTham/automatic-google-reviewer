@@ -71,6 +71,32 @@ interface Owner {
   created_at: string;
   report_count: number;
   last_report_at: string | null;
+  month_count: number;
+  report_limit: number;
+}
+
+/** An owner's reports this month, from GET /api/usage. */
+interface Usage {
+  limit: number;
+  remaining: number;
+  resets_on: string;
+}
+
+const MONTHS = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
+function isUsage(value: unknown): value is Usage {
+  const u = value as Partial<Usage> | null | undefined;
+  return typeof u?.limit === "number" && typeof u.remaining === "number" && typeof u.resets_on === "string";
+}
+
+function usageText({ limit, remaining, resets_on }: Usage): string {
+  if (remaining > 0) return `${remaining} of ${limit} reports left this month.`;
+  const [, month, day] = resets_on.split("-").map(Number);
+  const reports = limit === 1 ? "your 1 report" : `all ${limit} reports`;
+  return `You've used ${reports} for this month. You can make more on ${MONTHS[month - 1]} ${day}.`;
 }
 
 interface SavedReview {
@@ -664,6 +690,8 @@ function ReportPage({ user, onLost }: { user: User; onLost: () => void }) {
   const [history, setHistory] = useState<Report[] | null>(null);
   const [historyError, setHistoryError] = useState(false);
   const [repliesOpen, setRepliesOpen] = useState(false);
+  const [usage, setUsage] = useState<Usage | null>(null);
+  const usageRequest = useRef(0);
   const mounted = useRef(true);
   const savers = useRef(new Map<number, Saver>()).current;
 
@@ -702,6 +730,30 @@ function ReportPage({ user, onLost }: { user: User; onLost: () => void }) {
     void loadHistory();
   }, [loadHistory]);
 
+  // Admins have no limit, so only owners ask. Only the newest answer counts.
+  const loadUsage = useCallback(async () => {
+    if (user.role !== "owner") return;
+    const request = ++usageRequest.current;
+    let next: Usage | null = null;
+    try {
+      const res = await fetch("/api/usage");
+      const body = await readJson(res);
+      if (!mounted.current) return;
+      if (res.status === 401) {
+        onLost();
+        return;
+      }
+      if (res.ok && isUsage(body)) next = body;
+    } catch {
+      // No note; the server still enforces the limit.
+    }
+    if (mounted.current && request === usageRequest.current) setUsage(next);
+  }, [user.role, onLost]);
+
+  useEffect(() => {
+    void loadUsage();
+  }, [loadUsage]);
+
   const jobId = job?.id;
   const jobStatus = job?.status;
 
@@ -733,7 +785,8 @@ function ReportPage({ user, onLost }: { user: User; onLost: () => void }) {
     if (jobId === undefined || (jobStatus !== "done" && jobStatus !== "failed")) return;
     setViewId(jobStatus === "done" ? jobId : null);
     void loadHistory();
-  }, [jobId, jobStatus, loadHistory]);
+    void loadUsage();
+  }, [jobId, jobStatus, loadHistory, loadUsage]);
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
@@ -768,6 +821,7 @@ function ReportPage({ user, onLost }: { user: User; onLost: () => void }) {
       }
       if (!res.ok) {
         setFormError(errorText(body));
+        if (res.status === 429) void loadUsage();
         return;
       }
       if (!body || typeof body !== "object" || typeof (body as Report).id !== "number") {
@@ -776,6 +830,7 @@ function ReportPage({ user, onLost }: { user: User; onLost: () => void }) {
       }
       setViewId(null);
       setJob(body as Report);
+      void loadUsage();
     } catch {
       if (mounted.current) setFormError(GENERIC_ERROR);
     } finally {
@@ -853,14 +908,21 @@ function ReportPage({ user, onLost }: { user: User; onLost: () => void }) {
               {formError}
             </p>
           )}
-          <button
-            className="primary"
-            type="submit"
-            data-testid="generate-button"
-            disabled={submitting || running}
-          >
-            Generate report
-          </button>
+          <div className="submit-row">
+            <button
+              className="primary"
+              type="submit"
+              data-testid="generate-button"
+              disabled={submitting || running || usage?.remaining === 0}
+            >
+              Generate report
+            </button>
+            {usage && (
+              <p className="muted" data-testid="usage-note">
+                {usageText(usage)}
+              </p>
+            )}
+          </div>
         </form>
       </section>
 
@@ -1297,6 +1359,147 @@ function reportCount(n: number): string {
   return n === 1 ? "1 report" : `${n} reports`;
 }
 
+/** This month's count for one owner, and the editor for their limit. */
+function OwnerLimit({
+  owner,
+  onSaved,
+  onLost,
+}: {
+  owner: Owner;
+  onSaved: (owner: Owner) => void;
+  onLost: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const opening = useRef(0); // changes on close, so a late answer leaves a reopened editor alone
+  const wasOpen = useRef(false);
+  const input = useRef<HTMLInputElement>(null);
+  const changeButton = useRef<HTMLButtonElement>(null);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (open) input.current?.focus();
+    else if (wasOpen.current) changeButton.current?.focus();
+    wasOpen.current = open;
+  }, [open]);
+
+  function show() {
+    setValue(String(owner.report_limit));
+    setError("");
+    setOpen(true);
+  }
+
+  function close() {
+    opening.current++;
+    setOpen(false);
+  }
+
+  async function save() {
+    if (busyRef.current) return;
+    // A disabled Save drops the focus; keep it in the editor so that Escape still works.
+    input.current?.focus();
+    const limit = Number(value);
+    if (!/^\d+$/.test(value) || limit < 1 || limit > 100) {
+      setError("Enter a whole number from 1 to 100.");
+      return;
+    }
+    const current = opening.current;
+    busyRef.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch(`/api/admin/owners/${owner.id}/limit`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ limit }),
+      });
+      const body = await readJson(res);
+      if (!mounted.current) return;
+      if (res.status === 401) {
+        onLost();
+        return;
+      }
+      if (res.ok && typeof (body as Owner | undefined)?.report_limit === "number") {
+        onSaved(body as Owner);
+        if (current === opening.current) close();
+      } else {
+        setError(res.ok ? GENERIC_ERROR : errorText(body));
+      }
+    } catch {
+      if (mounted.current) setError(GENERIC_ERROR);
+    } finally {
+      busyRef.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+
+  return (
+    <div className="o-limit">
+      <div data-testid="owner-month">
+        {`${owner.month_count} of ${owner.report_limit} this month`}
+        {owner.month_count >= owner.report_limit && (
+          <>
+            {" "}
+            <span className="o-reached">Limit reached</span>
+          </>
+        )}
+      </div>
+      <button type="button" data-testid="change-limit" ref={changeButton} hidden={open} onClick={show}>
+        Change limit
+      </button>
+      {open && (
+        <div
+          className="o-editor"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") close();
+          }}
+        >
+          <label>
+            <span>Reports per month</span>
+            <input
+              data-testid="limit-input"
+              ref={input}
+              type="number"
+              min={1}
+              max={100}
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter") return;
+                e.preventDefault();
+                void save();
+              }}
+            />
+          </label>
+          {error && (
+            <p className="error" role="alert" data-testid="limit-error">
+              {error}
+            </p>
+          )}
+          <div className="o-actions">
+            <button type="button" data-testid="save-limit" disabled={busy} onClick={() => void save()}>
+              Save
+            </button>
+            <button type="button" data-testid="cancel-limit" onClick={close}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function OwnersPanel({ onBack, onLost }: { onBack: () => void; onLost: () => void }) {
   const [owners, setOwners] = useState<Owner[] | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -1322,6 +1525,9 @@ function OwnersPanel({ onBack, onLost }: { onBack: () => void; onLost: () => voi
       alive = false;
     };
   }, [onLost]);
+
+  const replaceOwner = (next: Owner) =>
+    setOwners((list) => list?.map((o) => (o.id === next.id ? next : o)) ?? null);
 
   const count = (status: Owner["status"]) => owners?.filter((o) => o.status === status).length ?? 0;
 
@@ -1395,6 +1601,7 @@ function OwnersPanel({ onBack, onLost }: { onBack: () => void; onLost: () => voi
                   </td>
                   <td data-label="Reports">
                     <div data-testid="owner-reports">{reportCount(o.report_count)}</div>
+                    <OwnerLimit owner={o} onSaved={replaceOwner} onLost={onLost} />
                   </td>
                   <td data-label="Last report">
                     <div className="o-fixed" data-testid="owner-last-report">
