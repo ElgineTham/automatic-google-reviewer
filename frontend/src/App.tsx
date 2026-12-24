@@ -693,6 +693,7 @@ function ReportPage({ user, onLost }: { user: User; onLost: () => void }) {
   const [usage, setUsage] = useState<Usage | null>(null);
   const usageRequest = useRef(0);
   const mounted = useRef(true);
+  const listSeen = useRef(false); // only the first list may start watching a report
   const savers = useRef(new Map<number, Saver>()).current;
 
   useEffect(() => {
@@ -718,6 +719,12 @@ function ReportPage({ user, onLost }: { user: User; onLost: () => void }) {
       if (res.ok && Array.isArray(body)) {
         setHistory(body as Report[]);
         setHistoryError(false);
+        if (!listSeen.current) {
+          listSeen.current = true;
+          // A report still running from before a reload. One submitted meanwhile wins.
+          const unfinished = (body as Report[]).find((r) => r.status === "running");
+          if (unfinished) setJob((current) => current ?? unfinished);
+        }
       } else {
         setHistoryError(true);
       }
@@ -770,7 +777,8 @@ function ReportPage({ user, onLost }: { user: User; onLost: () => void }) {
           return;
         }
         if (res.ok && body && typeof body === "object") {
-          setJob(body as Report);
+          // A submit may have replaced the watched report while this request was out.
+          setJob((current) => (current?.id === jobId ? (body as Report) : current));
         }
       } catch {
         // Network hiccup: try again on the next tick.
@@ -780,10 +788,11 @@ function ReportPage({ user, onLost }: { user: User; onLost: () => void }) {
     return () => clearTimeout(timer);
   }, [jobId, jobStatus, pollTick, onLost]);
 
-  // When a job finishes, show its report (if it worked) and refresh the history once.
+  // When a job finishes, refresh the history once, and show its report (if it worked)
+  // unless the user has another one open.
   useEffect(() => {
     if (jobId === undefined || (jobStatus !== "done" && jobStatus !== "failed")) return;
-    setViewId(jobStatus === "done" ? jobId : null);
+    if (jobStatus === "done") setViewId((current) => current ?? jobId);
     void loadHistory();
     void loadUsage();
   }, [jobId, jobStatus, loadHistory, loadUsage]);

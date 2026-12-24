@@ -239,3 +239,26 @@ A local website where a user uploads a review file (CSV, JSON, JSON Lines or Exc
 - Hosting or deployment, HTTPS, rate limiting, and access from other devices.
 - Deleting or renaming reports, and cancelling a running job.
 - Running more than one job at a time, and job queues.
+
+## Amendment: keep watching a running report after a reload
+Requested by the user on December 23, 2026. Frontend only (`frontend/src/App.tsx`); no API change.
+
+**Contract**
+- When the report page opens, its first successful `GET /api/reports` may contain a report with status `running`. If so, and no report has been submitted from this page yet, the page watches that report exactly as if it had just been submitted: `conversion-summary` and `status` (`Generating your report…`) appear, `generate-button` is disabled, and `GET /api/reports/{id}` runs every 2000 ms until the status isn't `running`.
+- When it finishes or fails, everything happens as for a submitted report: `status`, `job-error` on failure, one history re-fetch and (for owners) one `GET /api/usage`.
+- If several are `running`, the first in the list (the newest) is watched. Later history fetches never start watching a report.
+- If a report was submitted before that first list arrived, the submitted one stays the watched one.
+- With nothing `running`, no polling happens, as before.
+- **A report the user opened stays open (all watched reports).** If the user is viewing a past report when the watched one finishes or fails, the view doesn't change; `status` still says `Report ready.` or `Report failed.` and the history updates. If nothing is open, a finished report opens by itself, as before.
+- Leaving the page or logging out stops the polling. A `401` returns to the login screen. A network error or a non-2xx answer is retried at the next tick, as before.
+
+**Acceptance criteria**
+- AC-30: The first list has a `running` report → `status`, `conversion-summary` and a disabled button appear without a submit. After 2000 ms there is one GET for that id. When it answers `done`: `Report ready.`, the report opens, one more history GET, one more usage GET, the button is enabled, and there are no more polls after 4000 ms.
+- AC-31: The same, ending in `failed` → `job-error` shows the reason, there is no `report-frame`, and usage is re-fetched. An owner whose note said the limit was used up gets an enabled button when usage now says 1 remaining.
+- AC-32: A list with only `done` and `failed` reports, or an empty list → no polling and no `status`.
+- AC-33: A past report opened while the watched one runs stays in `report-frame` when it finishes, and also when it fails. This holds for both a resumed and a submitted report.
+- AC-34: A report submitted before the first list arrives stays watched, even if that list shows another `running` one.
+- AC-35: Two `running` reports in the list → only the first is polled. A `running` report that appears only in a later history fetch isn't polled.
+- AC-36: Logging out while watching → no more polls. A 500 or a network error during polling → the next poll still happens.
+- AC-37: Existing tests pass. One may change only if its first list has a `running` report and it assumed no polling.
+- AC-38 (checked in Chrome): with a real server and a slow fake extractor, reload while a report is running, then see it finish without another reload. The same for a report that fails.
