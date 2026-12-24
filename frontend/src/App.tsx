@@ -61,6 +61,18 @@ interface AccountRequest {
   decided_at: string | null;
 }
 
+interface Owner {
+  id: number;
+  email: string;
+  business_name: string;
+  business_address: string;
+  status: "pending" | "approved" | "rejected";
+  reason: string | null;
+  created_at: string;
+  report_count: number;
+  last_report_at: string | null;
+}
+
 interface SavedReview {
   id: number;
   date: string;
@@ -1278,10 +1290,131 @@ function AdminPanel({ onBack, onLost }: { onBack: () => void; onLost: () => void
   );
 }
 
+const OWNER_STATUS = { approved: "Approved", pending: "Waiting", rejected: "Rejected" };
+
+function reportCount(n: number): string {
+  if (n === 0) return "No reports";
+  return n === 1 ? "1 report" : `${n} reports`;
+}
+
+function OwnersPanel({ onBack, onLost }: { onBack: () => void; onLost: () => void }) {
+  const [owners, setOwners] = useState<Owner[] | null>(null);
+  const [loadError, setLoadError] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const res = await fetch("/api/admin/owners");
+        const body = await readJson(res);
+        if (!alive) return;
+        if (res.status === 401) {
+          onLost();
+          return;
+        }
+        if (res.ok && Array.isArray(body)) setOwners(body as Owner[]);
+        else setLoadError(res.ok ? GENERIC_ERROR : errorText(body));
+      } catch {
+        if (alive) setLoadError(GENERIC_ERROR);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [onLost]);
+
+  const count = (status: Owner["status"]) => owners?.filter((o) => o.status === status).length ?? 0;
+
+  return (
+    <section className="panel owners-panel" data-testid="owners-panel">
+      <div className="viewer-head">
+        <h2>Owners</h2>
+        <button type="button" data-testid="back-to-reports" onClick={onBack}>
+          Back to reports
+        </button>
+      </div>
+      {loadError && (
+        <p className="error" role="alert" data-testid="owners-error">
+          {loadError}
+        </p>
+      )}
+      {owners === null && !loadError && (
+        <p className="muted" data-testid="owners-loading">
+          Loading...
+        </p>
+      )}
+      {owners !== null && owners.length === 0 && (
+        <p className="muted" data-testid="owners-empty">
+          No owners yet.
+        </p>
+      )}
+      {owners !== null && owners.length > 0 && (
+        <>
+          <p className="summary" data-testid="owners-summary">
+            {`${owners.length} ${owners.length === 1 ? "owner" : "owners"}: ${count("approved")} approved, ${count("pending")} waiting, ${count("rejected")} rejected`}
+          </p>
+          <table className="owners">
+            <thead>
+              <tr>
+                <th scope="col">Business</th>
+                <th scope="col">Email</th>
+                <th scope="col">Status</th>
+                <th scope="col">Signed up</th>
+                <th scope="col">Reports</th>
+                <th scope="col">Last report</th>
+              </tr>
+            </thead>
+            <tbody>
+              {owners.map((o) => (
+                <tr key={o.id} data-testid="owner-item">
+                  <td data-label="Business">
+                    <div className="o-name" data-testid="owner-business">
+                      {o.business_name}
+                    </div>
+                    <div className="o-note" data-testid="owner-address">
+                      {o.business_address}
+                    </div>
+                  </td>
+                  <td data-label="Email">
+                    <div data-testid="owner-email">{o.email}</div>
+                  </td>
+                  <td data-label="Status">
+                    <div className={`o-status o-${o.status}`} data-testid="owner-status">
+                      {OWNER_STATUS[o.status]}
+                    </div>
+                    {o.status === "rejected" && (
+                      <div className="o-note" data-testid="owner-reason">
+                        {o.reason}
+                      </div>
+                    )}
+                  </td>
+                  <td data-label="Signed up">
+                    <div className="o-fixed" data-testid="owner-signed-up">
+                      {o.created_at.slice(0, 10)}
+                    </div>
+                  </td>
+                  <td data-label="Reports">
+                    <div data-testid="owner-reports">{reportCount(o.report_count)}</div>
+                  </td>
+                  <td data-label="Last report">
+                    <div className="o-fixed" data-testid="owner-last-report">
+                      {o.last_report_at === null ? "Never" : o.last_report_at.slice(0, 10)}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+    </section>
+  );
+}
+
 export default function App() {
   // undefined = still checking, null = logged out
   const [user, setUser] = useState<User | null | undefined>(undefined);
-  const [adminOpen, setAdminOpen] = useState(false);
+  const [adminView, setAdminView] = useState<"reports" | "requests" | "owners">("reports");
   const [loggingOut, setLoggingOut] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -1304,7 +1437,7 @@ export default function App() {
   }, []);
 
   const onLost = useCallback(() => {
-    setAdminOpen(false);
+    setAdminView("reports");
     setSettingsOpen(false);
     setUser(null);
   }, []);
@@ -1340,8 +1473,13 @@ export default function App() {
               </span>
             )}
             {user.role === "admin" && (
-              <button type="button" data-testid="admin-link" onClick={() => setAdminOpen(true)}>
+              <button type="button" data-testid="admin-link" onClick={() => setAdminView("requests")}>
                 Approval requests
+              </button>
+            )}
+            {user.role === "admin" && (
+              <button type="button" data-testid="owners-link" onClick={() => setAdminView("owners")}>
+                Owners
               </button>
             )}
             <button type="button" data-testid="settings-button" onClick={() => setSettingsOpen(true)}>
@@ -1354,8 +1492,10 @@ export default function App() {
           {settingsOpen && (
             <SettingsPanel onClose={() => setSettingsOpen(false)} onLost={onLost} />
           )}
-          {adminOpen && user.role === "admin" ? (
-            <AdminPanel onBack={() => setAdminOpen(false)} onLost={onLost} />
+          {adminView === "requests" && user.role === "admin" ? (
+            <AdminPanel onBack={() => setAdminView("reports")} onLost={onLost} />
+          ) : adminView === "owners" && user.role === "admin" ? (
+            <OwnersPanel onBack={() => setAdminView("reports")} onLost={onLost} />
           ) : (
             <ReportPage key={user.id} user={user} onLost={onLost} />
           )}

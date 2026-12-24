@@ -272,6 +272,7 @@ button.primary:disabled {
 
 /* Accounts */
 .account-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-bottom: 1rem; }
+.account-bar span { min-width: 0; overflow-wrap: anywhere; }
 .account-bar span:first-child { font-weight: 600; }
 .account-bar button:first-of-type:not([data-testid="logout-button"]) { margin-left: auto; }
 .tabs { display: flex; gap: 0.5rem; margin-bottom: 1rem; }
@@ -282,3 +283,27 @@ button.primary:disabled {
 .request p { margin: 0 0 0.25rem; }
 .request .row { margin-top: 0.5rem; gap: 0.5rem; }
 .request input { flex: 1; min-width: 0; }
+
+/* Owners list: a table, then one labelled card per owner on narrow screens */
+.owners { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 0.9rem; overflow-wrap: anywhere; }
+.owners th, .owners td { padding: 0.6rem 0.4rem; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+.owners th { font-size: 0.8rem; color: var(--muted); }
+/* Email holds a 32-character address on one line; business takes the rest */
+.owners th:nth-child(2) { width: 17.5rem; }
+.owners th:nth-child(3), .owners th:nth-child(4), .owners th:nth-child(6) { width: 6rem; }
+.owners th:nth-child(5) { width: 5.75rem; }
+.page:has(.owners-panel) { max-width: 1100px; }
+.o-name, .o-status { font-weight: 600; }
+.o-note { color: var(--muted); }
+.o-approved { color: var(--ok); }
+.o-rejected { color: var(--bad); }
+.o-fixed { white-space: nowrap; }
+
+@media (max-width: 860px) {
+  .owners, .owners tbody, .owners tr { display: block; }
+  .owners thead { display: none; }
+  .owners tr { border: 1px solid var(--line); border-radius: 10px; padding: 0.6rem 1rem; margin-top: 0.75rem; }
+  .owners td { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); column-gap: 0.75rem; padding: 0.25rem 0; border: 0; }
+  .owners td::before { content: attr(data-label); grid-row: span 2; color: var(--muted); }
+  .owners td > div { grid-column: 2; }
+}

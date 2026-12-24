@@ -478,6 +478,24 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
         finally:
             conn.close()
 
+    def owners_list() -> list[dict]:
+        conn = db()
+        try:
+            rows = conn.execute(
+                "SELECT u.*, COUNT(r.id) AS report_count, MAX(r.created_at) AS last_report_at "
+                "FROM users u LEFT JOIN reports r ON r.owner_id = u.id AND r.status='done' "
+                "WHERE u.role='owner' GROUP BY u.id ORDER BY u.created_at DESC, u.id DESC"
+            ).fetchall()
+        finally:
+            conn.close()
+        owners = []
+        for row in rows:
+            owner = accounts.request_object(row)
+            del owner["decided_at"]
+            owner.update(report_count=row["report_count"], last_report_at=row["last_report_at"])
+            owners.append(owner)
+        return owners
+
     def decide(raw_id: str, approve: bool, read_reason) -> JSONResponse:
         uid = parse_id(raw_id)
         conn = db()
@@ -549,6 +567,13 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
         if status not in ("pending", "approved", "rejected", "all"):
             return _error(400, "status must be pending, approved, rejected or all.")
         return await run_in_threadpool(requests_list, status)
+
+    @app.get("/api/admin/owners")
+    async def admin_owners(request: Request):
+        _, err = await require_admin(request)
+        if err:
+            return err
+        return await run_in_threadpool(owners_list)
 
     @app.post("/api/admin/requests/{request_id}/approve")
     async def admin_approve(request: Request, request_id: str):

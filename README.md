@@ -194,7 +194,7 @@ The web app needs a login. Restaurant owners open the **Sign up** tab and enter 
    .venv/bin/python -m review_insights.web.admin create-admin --email you@example.com
    ```
 
-2. Log in as the admin and click **Approval requests**. **Approve** a request, or type a reason and click **Reject**. A rejected owner sees the reason when they try to log in and can apply again from the Sign up tab.
+2. Log in as the admin and click **Approval requests**. **Approve** a request, or type a reason and click **Reject**. A rejected owner sees the reason when they try to log in and can apply again from the Sign up tab. Click **Owners** to see every owner account with its status, sign-up date, number of finished reports and the date of the last one. The list is read-only and shows nothing from inside the reports.
 
 3. If someone forgets their password, reset it from the terminal (works for any account, and logs that user out everywhere):
 
