@@ -433,8 +433,12 @@ def traced_get(tmp_path, cli, clock, add_report, n):
         admin = env.admin()
         anon = env.client()
         for i in range(n):
-            clock.t += 1
+            # stay inside the sign-up limits (docker-deployment.md): under 20 an hour, and
+            # fewer than 50 pending, so only every fifth owner is left pending
+            clock.t += 200
             assert env.signup(anon, email=f"o{i:03d}@example.com").status_code == 201
+            if i % 5 != 1:
+                env.approve(f"o{i:03d}@example.com")
         ids = {q["email"]: q["id"] for q in env.requests("all")}
         expected = {}
         for i in range(n):
@@ -456,6 +460,9 @@ def test_ac15_200_owners_counts_and_constant_sql(tmp_path, cli, clock, add_repor
     rows, expected, sql = traced_get(tmp_path, cli, clock, add_report, 200)
 
     assert len(small_rows) == 2 and len(rows) == 200
+    for got, pending in ((small_rows, 1), (rows, 40)):
+        assert sum(o["status"] == "pending" for o in got) == pending
+        assert sum(o["status"] == "approved" for o in got) == len(got) - pending
     assert {o["email"]: usage(o) for o in small_rows} == small_expected
     assert {o["email"]: usage(o) for o in rows} == expected
     assert [o["email"] for o in rows] == [f"o{i:03d}@example.com" for i in range(199, -1, -1)]

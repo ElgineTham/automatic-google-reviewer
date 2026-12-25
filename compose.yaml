@@ -1,0 +1,68 @@
+name: review-insights
+
+# Settings every service shares.
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  frontend:
+    <<: *service
+    image: review-insights-frontend
+    build:
+      context: ./frontend
+      provenance: false # keeps the image ID the same when nothing changed
+    ports:
+      - "127.0.0.1:${APP_PORT:-8000}:8080"
+
+  backend:
+    <<: *service
+    image: review-insights-backend
+    build:
+      context: .
+      provenance: false
+    environment:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?Set ANTHROPIC_API_KEY in the .env file}
+    volumes:
+      - app-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)"]
+      interval: 10s
+      timeout: 10s
+      retries: 3
+
+  backup:
+    <<: *service
+    image: review-insights-backend
+    pull_policy: never # built by the backend service
+    init: true # so it stops at once
+    command: ["python", "-m", "review_insights.web.backup", "loop", "--db", "/data/app.db", "--to", "/backups"]
+    volumes:
+      - app-data:/data
+      # On a Linux server this folder must be writable by user 10001.
+      - type: bind
+        source: ${BACKUP_DIR:-./backups}
+        target: /backups
+        bind:
+          create_host_path: true
+
+  tunnel:
+    <<: *service
+    image: cloudflare/cloudflared:2026.12.2
+    profiles: [online]
+    command: tunnel run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+
+  tunnel-trial:
+    <<: *service
+    image: cloudflare/cloudflared:2026.12.2
+    profiles: [trial]
+    command: tunnel --url http://frontend:8080
+
+volumes:
+  app-data:

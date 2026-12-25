@@ -9,3 +9,7 @@ data/jangan/reviews.csv
 # Web app
 frontend/node_modules/
 frontend/dist/
+
+# Docker: settings with secrets, and database backups
+.env
+backups/

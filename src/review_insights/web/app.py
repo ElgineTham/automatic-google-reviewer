@@ -35,6 +35,9 @@ RESTART_MESSAGE = "Interrupted by server restart."
 UNEXPECTED_MESSAGE = "Unexpected error while generating the report."
 OWNER_NOT_FOUND_MESSAGE = "Owner not found."
 LIMIT_MESSAGE = "Enter a whole number from 1 to 100."
+SIGNUP_LIMIT_MESSAGE = "Too many sign-up requests right now. Try again later."
+MAX_SIGNUPS_PER_HOUR = 20
+MAX_PENDING_OWNERS = 50
 SEATTLE = ZoneInfo("America/Los_Angeles")  # report months are Seattle calendar months
 
 MAX_STEP = 999
@@ -410,6 +413,15 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
         value = int(raw)
         return value if value <= 2**63 - 1 else None
 
+    def check_signup_limit(conn) -> None:
+        """Raises _ApiError(429) after too many sign-ups this hour or too many still pending."""
+        recent, pending = conn.execute(
+            "SELECT COUNT(CASE WHEN created_at > ? THEN 1 END), "
+            "COUNT(CASE WHEN status='pending' THEN 1 END) FROM users WHERE role='owner'",
+            (clock() - 3600,)).fetchone()
+        if recent >= MAX_SIGNUPS_PER_HOUR or pending >= MAX_PENDING_OWNERS:
+            raise _ApiError(429, SIGNUP_LIMIT_MESSAGE)
+
     def do_signup(body: dict) -> JSONResponse:
         email = accounts.normalize_email(body.get("email"))
         if not accounts.email_valid(email):
@@ -425,10 +437,16 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
         address = address.strip() if isinstance(address, str) else ""
         if not 1 <= len(address) <= 200:
             raise _ApiError(400, accounts.BUSINESS_ADDRESS_MESSAGE)
+        conn = db()
+        try:
+            check_signup_limit(conn)  # before hashing, so a refused request costs nothing
+        finally:
+            conn.close()
         pw_hash = accounts.hash_password(password)
         conn = db()
         try:
             conn.execute("BEGIN IMMEDIATE")
+            check_signup_limit(conn)  # again with the write lock: simultaneous requests can't pass it
             row = accounts.get_user_by_email(conn, email)
             if row is None:
                 conn.execute(
@@ -952,12 +970,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--db", default="data/app/app.db")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--frontend", default="frontend/dist")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--secure-cookies", action="store_true")
     args = parser.parse_args(argv)
 
     import uvicorn
 
     db = Path(args.db)
     db.parent.mkdir(parents=True, exist_ok=True)
-    app = create_app(db, frontend_dir=args.frontend)
-    uvicorn.run(app, host="127.0.0.1", port=args.port)
+    app = create_app(db, frontend_dir=args.frontend, secure_cookies=args.secure_cookies)
+    uvicorn.run(app, host=args.host, port=args.port)
     return 0

@@ -1,0 +1,13 @@
+**/.env
+.git
+.claude
+data/
+backups/
+.venv
+**/node_modules
+**/__pycache__
+**/*.egg-info
+frontend/
+report.html
+restaurant-messages.html
+tests/

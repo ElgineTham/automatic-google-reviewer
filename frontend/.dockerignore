@@ -1,0 +1,11 @@
+**/.env
+.git
+.claude
+data/
+backups/
+.venv
+node_modules
+dist
+report.html
+restaurant-messages.html
+tests/

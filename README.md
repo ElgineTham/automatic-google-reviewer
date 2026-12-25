@@ -12,7 +12,7 @@ What exists now:
 
 - A command-line tool that turns a CSV file into an HTML report, with a severity-ranked action plan.
 - A converter that turns JSON, JSON Lines, Excel and CSV review exports into that CSV.
-- A local web app with accounts and admin approval. It runs on your own computer only and is not hosted online.
+- A local web app with accounts and admin approval. It runs on your own computer, or in Docker with an optional web address (see below).
 
 An AI model (Claude, through the Anthropic API) is required. Without an API key the tool stops with a clear error. There is no keyword-based fallback.
 
@@ -178,7 +178,7 @@ export ANTHROPIC_API_KEY="your-key-here"
 .venv/bin/python -m review_insights.web
 ```
 
-Open http://127.0.0.1:8000. The server only listens on `127.0.0.1`, so it is not reachable from other devices. Options: `--db PATH` (default `data/app/app.db`), `--port INT` (default `8000`), `--frontend PATH` (default `frontend/dist`).
+Open http://127.0.0.1:8000. The server only listens on `127.0.0.1`, so it is not reachable from other devices. Options: `--db PATH` (default `data/app/app.db`), `--port INT` (default `8000`), `--frontend PATH` (default `frontend/dist`), `--host TEXT` (default `127.0.0.1`) and `--secure-cookies` (for use behind https).
 
 **Development mode:** run the server as above in one terminal, then `cd frontend && npm run dev` in another and open http://localhost:5173. Vite proxies `/api` to the server on port 8000.
 
@@ -213,6 +213,17 @@ Each owner can make 5 reports in a calendar month (Seattle time), so no one can 
 ### Reply drafts
 
 Open a finished report and click **Reply drafts** to see its negative reviews (1 and 2 stars from the report period). Click **Draft reply** on any of them and Claude writes a short reply in the review's language, using your tone and sign-off. Edit the text if you like, then click **Copy** and paste it into Google yourself. **Draft all** writes a draft for every review that has no text yet (it never overwrites existing or typed text), three at a time. Nothing is ever posted for you. Set the tone (warm, professional or casual) and the sign-off under **Reply settings**; the sign-off starts as your business name. Reports made before this feature have no saved reviews, so generate a new report to use it. Specification: `specs/reply-drafts.md`.
+
+## Docker (laptop or server)
+
+The web app can also run in Docker, as two images that are updated separately: the frontend (Caddy with the built pages) and the backend (the Python API). It adds daily database backups, a sign-up limit (20 new owners an hour, 50 waiting for approval) and an optional Cloudflare tunnel for a web address.
+
+```bash
+cp .env.example .env   # then put your API key in it
+docker compose up -d --build
+```
+
+Open http://127.0.0.1:8000. Setting it up on a Windows 11 laptop, step by step: [docs/laptop-setup.md](docs/laptop-setup.md). The backend's login cookies are https-only here, which Chrome, Edge and Firefox accept on 127.0.0.1 but Safari does not.
 
 ## Roadmap
 
