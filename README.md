@@ -194,9 +194,19 @@ The web app needs a login. Restaurant owners open the **Sign up** tab and enter 
    .venv/bin/python -m review_insights.web.admin create-admin --email you@example.com
    ```
 
-2. Log in as the admin and click **Approval requests**. **Approve** a request, or type a reason and click **Reject**. A rejected owner sees the reason when they try to log in and can apply again from the Sign up tab. Click **Owners** to see every owner account with its status, sign-up date, number of finished reports, the date of the last one and the count for this month. The only thing you can change there is an owner's monthly limit (**Change limit**), and it shows nothing from inside the reports.
+2. Log in as the admin. You land on the **Dashboard**. The menu also has **Reports** (make your own), **Owners** and **Reply settings**. New sign-ups show at the top of the dashboard: click **Approve**, or click **Reject** and give a reason, which the owner sees when they try to log in. They can then apply again from the Sign up tab. **Owners** lists every owner account with its status, sign-up date, number of finished reports, the date of the last one and the count for this month, and lets you change an owner's monthly limit (**Change limit**).
 
-   Click **Dashboard** to see this month at a glance (Seattle time): owners waiting for approval, approved owners, and reports finished, failed and running. Below are the 20 newest reports with their failure reasons, with a **Failed only** filter. It updates when you open it, change the filter or click **Refresh**, and shows nothing from inside the reports. Dates everywhere in the app are Seattle dates. Specification: `specs/admin-dashboard.md`.
+#### The dashboard
+
+It shows nothing from inside the reports, and updates when you open it or click **Refresh**. Days and months are Seattle time.
+
+- **What needs you:** owners waiting, and failed reports of the last 14 days that you have not marked **Handled** and whose owner has not finished a report since. Each failure says in plain words what went wrong and what to do. **Undo** takes back your latest approve, reject or Handled (an approval or rejection only within 10 minutes, and only while the owner has no report).
+- **The month:** reports made, failed and running, a chart by day, and what Claude cost. The cost is an estimate from the token counts and Anthropic's prices written in `extractor.py`; reports with no recorded cost are shown as "not counted". The Claude Console has the real amount.
+- **Owners and recent reports:** how much of each limit is used (and a way to change it), and this month's reports with search, filters, sorting and, for each one, the details and buttons to copy an email or a note to the owner.
+
+Specification: `specs/admin-dashboard-redesign.md`.
+
+The dashboard's ticket rail is drawn with parts of [Hairline](https://www.npmjs.com/package/@lucasmarkes/hairline) by Lucas Marques (MIT license, kept in `frontend/src/ticketRail.ts`). Its fonts and their licenses are in `frontend/src/fonts/`.
 
 3. If someone forgets their password, reset it from the terminal (works for any account, and logs that user out everywhere):
 
@@ -208,7 +218,7 @@ Both commands accept `--db PATH` (default `data/app/app.db`). Passwords are stor
 
 ### Monthly report limit
 
-Each owner can make 5 reports in a calendar month (Seattle time), so no one can use up the AI credit. The page shows how many are left, and at zero the **Generate report** button is disabled until the 1st. Failed reports don't count, and unused ones don't carry over. The admin can set any owner's limit from 1 to 100 under **Owners**. Admin accounts have no limit, and reply drafts are not limited. Specification: `specs/monthly-report-limit.md`.
+Each owner can make 5 reports in a calendar month (Seattle time), so no one can use up the AI credit. The page shows how many are left, and at zero the **Generate report** button is disabled until the 1st. Failed reports don't count, and unused ones don't carry over. The admin can set any owner's limit from 1 to 100 on the dashboard or under **Owners**. Admin accounts have no limit, and reply drafts are not limited. Specification: `specs/monthly-report-limit.md`.
 
 ### Reply drafts
 

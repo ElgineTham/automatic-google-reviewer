@@ -6,42 +6,42 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, within } from "@testing-library/react";
 import { ADMIN, fakeRes, rep, renderApp, setupFetch, tick, tid } from "./helpers";
+import { report, request, rows, server, start, state, words } from "./dashboard.server";
 
 const squash = (s: string | null) => (s ?? "").replace(/\s+/g, " ").trim();
-
-function recent(id: number, created_at: string) {
-  return {
-    id, account: "owner", business_name: "Harbor Lane", email: "owner@example.com",
-    status: "done", error: null, review_count: 3, created_at, finished_at: created_at,
-  };
-}
-
-function overview(created: string[]) {
-  return {
-    month: "2026-12",
-    owners: { approved: 1, pending: 0, rejected: 0 },
-    reports: { done: created.length, failed: 0, running: 0 },
-    recent: created.map((c, i) => recent(i + 1, c)),
-  };
-}
 
 async function click(id: string) {
   fireEvent.click(tid(id));
   await tick(0);
 }
 
+const seattleDate = (iso: string) =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles" }).format(new Date(iso));
+
+const reportsAt = (created: string[]) =>
+  created.map((c, i) => report(created.length - i, { created_at: c }));
+
+/** The dashboard's data as it would be at the moment `now`. */
+const at = (now: string, over: Parameters<typeof state>[0]) => {
+  const [year, month, day] = seattleDate(now).split("-").map(Number);
+  return state({ month: `${year}-${String(month).padStart(2, "0")}`, today: day, ...over });
+};
+
 /** Open the dashboard at the moment `now` and return each row's date and the "Updated" line. */
 async function dashboard(now: string, created: string[]) {
-  setupFetch({
-    me: ADMIN,
-    route: (url) =>
-      url.startsWith("/api/admin/overview") ? fakeRes(200, overview(created)) : undefined,
-  });
-  await renderApp();
-  vi.setSystemTime(new Date(now));
-  await click("dashboard-link");
+  server(at(now, { reports: reportsAt(created), latest: [] }));
+  await start(now);
   return {
-    created: screen.getAllByTestId("recent-created").map((e) => squash(e.textContent)),
+    // a report of today may say "Today" instead of the date
+    created: rows().map((r, i) => {
+      const text = squash(words(r.cells[2]));
+      if (!text.startsWith("Today")) return text;
+      expect(seattleDate(created[i]), `"Today" for ${created[i]}`).toBe(seattleDate(now));
+      const date = new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/Los_Angeles", month: "short", day: "numeric",
+      }).format(new Date(created[i]));
+      return text.replace("Today", date);
+    }),
     updated: squash(tid("dashboard-updated").textContent),
   };
 }
@@ -68,15 +68,15 @@ export function dateTests(zone: string, julyOffsetMinutes: number) {
 
     it("AC-17: July uses the summer offset, and the clock changes are followed", async () => {
       const got = await dashboard("2026-12-01T20:00:00Z", [
+        "2026-11-01T08:30:00Z",
         "2026-07-04T07:30:00Z",
         "2026-07-04T06:30:00Z",
-        "2026-03-08T09:59:00Z",
         "2026-03-08T10:00:00Z",
-        "2026-11-01T08:30:00Z",
+        "2026-03-08T09:59:00Z",
       ]);
       expect(got.created).toEqual([
-        "Jul 4, 12:30 AM", "Jul 3, 11:30 PM", "Mar 8, 1:59 AM", "Mar 8, 3:00 AM",
-        "Nov 1, 1:30 AM",
+        "Nov 1, 1:30 AM", "Jul 4, 12:30 AM", "Jul 3, 11:30 PM", "Mar 8, 3:00 AM",
+        "Mar 8, 1:59 AM",
       ]);
       expect(got.updated).toBe("Updated 12:00 PM");
     });
@@ -126,26 +126,29 @@ export function dateTests(zone: string, julyOffsetMinutes: number) {
       expect(dates.filter((d) => d !== expected && d !== "2026-05-05")).toEqual([]);
     });
 
+    // the approval page showed the date; the card says how many Seattle days ago
     it.each([
-      ["2026-12-24T01:30:00Z", "2026-12-23"],
-      ["2026-07-04T06:30:00Z", "2026-07-03"],
-      ["2026-07-04T07:30:00Z", "2026-07-04"],
-    ])("AC-17: approval requests show the Seattle date of %s", async (created_at, expected) => {
-      setupFetch({
-        me: ADMIN,
-        route: (url) =>
-          url.startsWith("/api/admin/requests")
-            ? fakeRes(200, [{
-              id: 9, email: "wait@example.com", business_name: "Waiting Wok",
-              business_address: "2 Second Ave", status: "pending", reason: null,
-              created_at, decided_at: null,
-            }])
-            : undefined,
-      });
-      await renderApp();
-      await click("admin-link");
-      const dates = tid("request-item").textContent!.match(/\d{4}-\d\d-\d\d/g);
-      expect(dates).toEqual([expected]);
+      ["2026-12-24T01:30:00Z", "2026-12-24T07:59:00Z", "today"],
+      ["2026-12-24T01:30:00Z", "2026-12-24T09:00:00Z", "yesterday"],
+      ["2026-07-04T06:30:00Z", "2026-07-04T07:30:00Z", "yesterday"],
+      ["2026-07-04T07:30:00Z", "2026-07-04T08:00:00Z", "today"],
+      ["2026-07-04T06:30:00Z", "2026-07-05T07:00:00Z", "2 days ago"],
+    ])("AC-17: a request made at %s, seen at %s, is from %s", async (created_at, now, ago) => {
+      server(at(now, { requests: [request(9, "Waiting Wok", { created_at })] }));
+      await start(now);
+      expect(tid("need-request").textContent!.match(/today|yesterday|\d+ days ago/g)).toEqual([ago]);
+    });
+
+    it.each([
+      ["2026-12-24T01:30:00Z", "today at 5:30 PM"],
+      ["2026-12-01T07:59:00Z", "November 30 at 11:59 PM"],
+      ["2026-07-04T06:30:00Z", "July 3 at 11:30 PM"],
+      ["2026-07-04T07:30:00Z", "July 4 at 12:30 AM"],
+    ])("AC-17: the ticket caption gives %s as %s", async (created_at, when) => {
+      const now = "2026-12-24T02:00:00Z";
+      server(at(now, { latest: reportsAt([created_at]) }));
+      await start(now);
+      expect(squash(tid("ticket-caption").textContent)).toContain(when);
     });
 
     it.each([

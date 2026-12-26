@@ -213,6 +213,8 @@ describe("AC-7 usage note", () => {
       polls: [done()],
     });
     await renderApp();
+    fireEvent.click(tid("reports-link")); // an admin lands on the dashboard
+    await tick(0);
     expect(maybe("usage-note")).toBeNull();
     expect(button().disabled).toBe(false);
     await submit();

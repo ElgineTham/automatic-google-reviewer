@@ -285,12 +285,6 @@ button.primary:disabled {
 .tabs { display: flex; gap: 0.5rem; margin-bottom: 1rem; }
 .tab { flex: 1; padding: 0.6rem; border: 1px solid #d0d5dd; background: #fff; border-radius: 8px; cursor: pointer; font: inherit; }
 .tab.active { background: #1f2937; color: #fff; border-color: #1f2937; }
-.requests { list-style: none; padding: 0; margin: 0; display: grid; gap: 1rem; }
-.request { border: 1px solid #e4e7ec; border-radius: 10px; padding: 1rem; }
-.request p { margin: 0 0 0.25rem; }
-.request .row { margin-top: 0.5rem; gap: 0.5rem; }
-.request input { flex: 1; min-width: 0; }
-
 /* Owners list: a table, then one labelled card per owner on narrow screens */
 .owners { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 0.9rem; overflow-wrap: anywhere; }
 .owners th, .owners td { padding: 0.6rem 0.4rem; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
@@ -324,40 +318,4 @@ button.primary:disabled {
   .owners td { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); column-gap: 0.75rem; padding: 0.25rem 0; border: 0; }
   .owners td::before { content: attr(data-label); grid-row: span 2; color: var(--muted); }
   .owners td > div { grid-column: 2; }
-}
-
-/* Dashboard: totals in one row and reports as a table, both stacked on narrow screens */
-.page:has(.dashboard-panel) { max-width: 1100px; }
-.d-bar, .d-recent-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
-.d-bar { margin-bottom: 1rem; }
-.d-totals { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0.75rem; }
-.d-total { display: grid; align-content: start; justify-items: start; gap: 0.25rem; padding: 0.75rem; border: 1px solid var(--line); border-radius: 8px; }
-.d-number { font: 700 2rem/1.1 Georgia, "Times New Roman", serif; }
-.d-label { color: var(--muted); font-size: 0.9rem; }
-/* Failures: a heavy border and a "!" mark, so it doesn't rest on color */
-.d-alert { border: 4px solid var(--bad); background: var(--bad-bg); }
-.d-alert .d-label { color: var(--bad); font-weight: 700; }
-.d-alert .d-label::before { content: "! "; }
-.d-recent-head { margin: 1.5rem 0 0.75rem; }
-.d-recent-head h3 { margin: 0 auto 0 0; font-size: 1rem; }
-.d-recent-head button[aria-pressed="true"] { color: #fff; background: var(--accent); border: 2px solid var(--accent); border-radius: 6px; font-weight: 700; }
-.recent { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 0.9rem; overflow-wrap: anywhere; }
-.recent th, .recent td { padding: 0.6rem 0.4rem; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
-.recent th { font-size: 0.8rem; color: var(--muted); }
-.recent th:nth-child(1) { width: 32%; }
-.recent th:nth-child(3) { width: 11rem; }
-.recent th:nth-child(4) { width: 7rem; }
-.d-done { color: var(--ok); }
-.d-failed { color: var(--bad); }
-.d-running { color: var(--accent); }
-.d-error { white-space: pre-wrap; }
-
-@media (max-width: 860px) {
-  .d-totals { grid-template-columns: minmax(0, 1fr); }
-  .recent, .recent tbody, .recent tr { display: block; }
-  .recent thead { display: none; }
-  .recent tr { border: 1px solid var(--line); border-radius: 10px; padding: 0.6rem 0.8rem; margin-top: 0.75rem; }
-  .recent td { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); column-gap: 0.6rem; padding: 0.25rem 0; border: 0; }
-  .recent td::before { content: attr(data-label); grid-row: span 3; color: var(--muted); }
-  .recent td > * { grid-column: 2; justify-self: start; }
 }

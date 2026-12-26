@@ -197,6 +197,7 @@ describe("AC-30 a running report in the first list is watched to done", () => {
   it("AC-30: an admin's running report is resumed, with no usage request", async () => {
     const f = serve({ me: ADMIN, lists: [ok([first]), ok([done(7)])], polls: { 7: [ok(done(7))] } });
     await renderApp();
+    await click(tid("reports-link")); // an admin lands on the dashboard
     expectWatching();
     await tick(2000);
     expect(polled(f)).toEqual(["/api/reports/7"]);
@@ -267,6 +268,7 @@ describe("AC-30 a running report in the first list is watched to done", () => {
     setValue("login-email", "admin@example.com");
     setValue("login-password", "correct horse");
     await click(tid("login-button"));
+    await click(tid("reports-link")); // an admin lands on the dashboard
     expectWatching();
     await tick(2000);
     expect(polled(f)).toEqual(["/api/reports/7"]);

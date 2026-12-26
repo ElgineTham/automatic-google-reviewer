@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
+import type { FormEvent } from "react";
+import Dashboard, { AdminNav, errorText, GENERIC_ERROR, MONTHS, readJson, seattle } from "./Dashboard";
+import type { AdminView } from "./Dashboard";
 
 type Status = "running" | "done" | "failed";
 
@@ -18,24 +20,7 @@ interface Report {
   finished_at: string | null;
 }
 
-const GENERIC_ERROR = "Something went wrong. Please try again.";
 const POLL_MS = 2000;
-
-async function readJson(res: Response): Promise<unknown> {
-  try {
-    return await res.json();
-  } catch {
-    return undefined;
-  }
-}
-
-function errorText(body: unknown): string {
-  if (body && typeof body === "object" && "error" in body) {
-    const e = (body as { error: unknown }).error;
-    if (typeof e === "string" && e) return e;
-  }
-  return GENERIC_ERROR;
-}
 
 function htmlUrl(id: number): string {
   return `/api/reports/${id}/html`;
@@ -48,17 +33,6 @@ interface User {
   status: string;
   business_name: string | null;
   business_address: string | null;
-}
-
-interface AccountRequest {
-  id: number;
-  email: string;
-  business_name: string;
-  business_address: string;
-  status: string;
-  reason: string | null;
-  created_at: string;
-  decided_at: string | null;
 }
 
 interface Owner {
@@ -82,44 +56,10 @@ interface Usage {
   resets_on: string;
 }
 
-const MONTHS = [
-  "January", "February", "March", "April", "May", "June",
-  "July", "August", "September", "October", "November", "December",
-];
-
-const SEATTLE_PARTS = new Intl.DateTimeFormat("en-US", {
-  timeZone: "America/Los_Angeles",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "numeric",
-  minute: "2-digit",
-  hour12: true,
-});
-
-/** A moment as the clock and calendar in Seattle show it, whatever this computer's time zone is. */
-function seattle(when: string | Date) {
-  const parts = SEATTLE_PARTS.formatToParts(new Date(when));
-  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? "";
-  return {
-    year: part("year"),
-    month: part("month"),
-    day: part("day"),
-    time: `${Number(part("hour"))}:${part("minute")} ${part("dayPeriod")}`,
-  };
-}
-
 /** YYYY-MM-DD */
 function seattleDate(when: string): string {
   const { year, month, day } = seattle(when);
   return `${year}-${month}-${day}`;
-}
-
-/** "Dec 23, 4:05 PM", with the year when it isn't the current one. */
-function seattleDateTime(when: string): string {
-  const { year, month, day, time } = seattle(when);
-  const date = `${MONTHS[Number(month) - 1].slice(0, 3)} ${Number(day)}`;
-  return `${date}${year === seattle(new Date()).year ? "" : `, ${year}`}, ${time}`;
 }
 
 function isUsage(value: unknown): value is Usage {
@@ -1253,149 +1193,6 @@ function AuthScreen({ onLogin }: { onLogin: (user: User) => void }) {
   );
 }
 
-function RequestItem({
-  item,
-  onDecided,
-  onLost,
-}: {
-  item: AccountRequest;
-  onDecided: () => void;
-  onLost: () => void;
-}) {
-  const [reason, setReason] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  async function decide(url: string, payload?: unknown) {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: payload === undefined ? undefined : { "Content-Type": "application/json" },
-        body: payload === undefined ? undefined : JSON.stringify(payload),
-      });
-      if (res.status === 401) {
-        onLost();
-        return;
-      }
-      if (res.ok) {
-        onDecided();
-        return;
-      }
-      setError(errorText(await readJson(res)));
-    } catch {
-      setError(GENERIC_ERROR);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function reject() {
-    const trimmed = reason.trim();
-    if (!trimmed) {
-      setError("Enter a reason for rejecting.");
-      return;
-    }
-    void decide(`/api/admin/requests/${item.id}/reject`, { reason: trimmed });
-  }
-
-  return (
-    <li className="request" data-testid="request-item">
-      <p className="r-email">{item.email}</p>
-      <p>{item.business_name}</p>
-      <p className="muted">{item.business_address}</p>
-      <p className="muted">{seattleDate(item.created_at)}</p>
-      <div className="row">
-        <input
-          data-testid="reject-reason"
-          type="text"
-          placeholder="Reason for rejecting"
-          value={reason}
-          onChange={(e) => setReason(e.target.value)}
-        />
-      </div>
-      {error && (
-        <p className="error" role="alert" data-testid="request-error">
-          {error}
-        </p>
-      )}
-      <div className="row">
-        <button
-          type="button"
-          className="primary"
-          data-testid="approve-button"
-          disabled={busy}
-          onClick={() => void decide(`/api/admin/requests/${item.id}/approve`)}
-        >
-          Approve
-        </button>
-        <button type="button" data-testid="reject-button" disabled={busy} onClick={reject}>
-          Reject
-        </button>
-      </div>
-    </li>
-  );
-}
-
-function AdminPanel({ onBack, onLost }: { onBack: () => void; onLost: () => void }) {
-  const [items, setItems] = useState<AccountRequest[] | null>(null);
-  const [loadError, setLoadError] = useState("");
-  const mounted = useRef(true);
-
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-
-  const load = useCallback(async () => {
-    try {
-      const res = await fetch("/api/admin/requests");
-      const body = await readJson(res);
-      if (!mounted.current) return;
-      if (res.status === 401) {
-        onLost();
-        return;
-      }
-      if (res.ok && Array.isArray(body)) {
-        setItems(body as AccountRequest[]);
-        setLoadError("");
-      } else {
-        setLoadError(errorText(body));
-      }
-    } catch {
-      if (mounted.current) setLoadError(GENERIC_ERROR);
-    }
-  }, [onLost]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  return (
-    <section className="panel" data-testid="admin-panel">
-      <div className="viewer-head">
-        <h2>Approval requests</h2>
-        <button type="button" data-testid="back-to-reports" onClick={onBack}>
-          Back to reports
-        </button>
-      </div>
-      {loadError && <p className="error">{loadError}</p>}
-      {items !== null && items.length === 0 && <p className="muted">No pending requests.</p>}
-      {items !== null && items.length > 0 && (
-        <ul className="requests">
-          {items.map((item) => (
-            <RequestItem key={item.id} item={item} onDecided={() => void load()} onLost={onLost} />
-          ))}
-        </ul>
-      )}
-    </section>
-  );
-}
-
 const OWNER_STATUS = { approved: "Approved", pending: "Waiting", rejected: "Rejected" };
 
 function reportCount(n: number): string {
@@ -1544,7 +1341,7 @@ function OwnerLimit({
   );
 }
 
-function OwnersPanel({ onBack, onLost }: { onBack: () => void; onLost: () => void }) {
+function OwnersPanel({ onLost }: { onLost: () => void }) {
   const [owners, setOwners] = useState<Owner[] | null>(null);
   const [loadError, setLoadError] = useState("");
 
@@ -1579,9 +1376,6 @@ function OwnersPanel({ onBack, onLost }: { onBack: () => void; onLost: () => voi
     <section className="panel owners-panel" data-testid="owners-panel">
       <div className="viewer-head">
         <h2>Owners</h2>
-        <button type="button" data-testid="back-to-reports" onClick={onBack}>
-          Back to reports
-        </button>
       </div>
       {loadError && (
         <p className="error" role="alert" data-testid="owners-error">
@@ -1662,242 +1456,11 @@ function OwnersPanel({ onBack, onLost }: { onBack: () => void; onLost: () => voi
   );
 }
 
-type OverviewFilter = "all" | "failed";
-
-interface RecentReport {
-  id: number;
-  account: "owner" | "admin";
-  business_name: string | null;
-  email: string;
-  status: Status;
-  error: string | null;
-  review_count: number;
-  created_at: string;
-  finished_at: string | null;
-}
-
-/** GET /api/admin/overview */
-interface Overview {
-  month: string;
-  owners: { approved: number; pending: number; rejected: number };
-  reports: { done: number; failed: number; running: number };
-  recent: RecentReport[];
-}
-
-function isOverview(value: unknown): value is Overview {
-  const o = value as Partial<Overview> | null | undefined;
-  return typeof o?.month === "string" && !!o.owners && !!o.reports && Array.isArray(o.recent);
-}
-
-const RECENT_STATUS = { done: "Finished", failed: "Failed", running: "Running" };
-const SHORT_REASON = 200;
-
-function RecentItem({ report }: { report: RecentReport }) {
-  const [full, setFull] = useState(false);
-  const reason = report.status === "failed" ? Array.from(report.error ?? "") : [];
-  const cut = !full && reason.length > SHORT_REASON;
-  return (
-    <tr data-testid="recent-item">
-      <td data-label="Business">
-        <div className="o-name" data-testid="recent-business">
-          {report.account === "admin" ? "Admin" : report.business_name}
-        </div>
-        <div className="o-note" data-testid="recent-email">
-          {report.email}
-        </div>
-      </td>
-      <td data-label="Result">
-        <div className={`o-status d-${report.status}`} data-testid="recent-status">
-          {RECENT_STATUS[report.status]}
-        </div>
-        {report.status === "failed" && (
-          <div className="d-error" data-testid="recent-error">
-            {cut ? `${reason.slice(0, SHORT_REASON).join("")}…` : report.error}
-          </div>
-        )}
-        {cut && (
-          <button type="button" data-testid="show-error" onClick={() => setFull(true)}>
-            Show all
-          </button>
-        )}
-      </td>
-      <td data-label="Created">
-        <div data-testid="recent-created">{seattleDateTime(report.created_at)}</div>
-      </td>
-      <td data-label="Reviews">
-        <div data-testid="recent-reviews">
-          {report.review_count === 1 ? "1 review" : `${report.review_count} reviews`}
-        </div>
-      </td>
-    </tr>
-  );
-}
-
-function Total({
-  testid,
-  label,
-  value,
-  alert,
-  children,
-}: {
-  testid: string;
-  label: string;
-  value: number;
-  alert?: boolean;
-  children?: ReactNode;
-}) {
-  return (
-    <div className={alert ? "d-total d-alert" : "d-total"} data-testid={testid}>
-      <span className="d-number" data-value={value}>
-        {value}
-      </span>
-      <span className="d-label">{label}</span>
-      {children}
-    </div>
-  );
-}
-
-function DashboardPanel({
-  onBack,
-  onReview,
-  onLost,
-}: {
-  onBack: () => void;
-  onReview: () => void;
-  onLost: () => void;
-}) {
-  const [filter, setFilter] = useState<OverviewFilter>("all");
-  // The answer on screen, with the filter and time that belong to it.
-  const [shown, setShown] = useState<{ data: Overview; filter: OverviewFilter; at: Date } | null>(null);
-  const [error, setError] = useState("");
-  const latest = useRef(0); // only the answer to the latest request counts
-
-  const load = useCallback(
-    async (status: OverviewFilter) => {
-      const request = ++latest.current;
-      setError("");
-      try {
-        const res = await fetch(`/api/admin/overview?status=${status}`);
-        const body = await readJson(res);
-        if (request !== latest.current) return;
-        if (res.status === 401) onLost();
-        else if (res.ok && isOverview(body)) setShown({ data: body, filter: status, at: new Date() });
-        else setError(res.ok ? GENERIC_ERROR : errorText(body));
-      } catch {
-        if (request === latest.current) setError(GENERIC_ERROR);
-      }
-    },
-    [onLost],
-  );
-
-  useEffect(() => {
-    void load("all");
-    return () => {
-      latest.current++; // answers that arrive after leaving are ignored
-    };
-  }, [load]);
-
-  function choose(next: OverviewFilter) {
-    setFilter(next);
-    void load(next);
-  }
-
-  const data = shown?.data;
-  const month = data ? MONTHS[Number(data.month.slice(5, 7)) - 1] : "";
-
-  return (
-    <section className="panel dashboard-panel" data-testid="dashboard-panel">
-      <div className="viewer-head">
-        <h2>Dashboard</h2>
-        <button type="button" data-testid="back-to-reports" onClick={onBack}>
-          Back to reports
-        </button>
-      </div>
-      <div className="d-bar">
-        <button type="button" data-testid="refresh-dashboard" onClick={() => void load(filter)}>
-          Refresh
-        </button>
-        {shown && (
-          <span className="muted" data-testid="dashboard-updated">
-            {`Updated ${seattle(shown.at).time}`}
-          </span>
-        )}
-      </div>
-      {error && (
-        <p className="error" role="alert" data-testid="dashboard-error">
-          {error}
-        </p>
-      )}
-      {!shown && !error && (
-        <p className="muted" data-testid="dashboard-loading">
-          Loading...
-        </p>
-      )}
-      {shown && data && (
-        <>
-          <div className="d-totals">
-            <Total testid="total-pending" label="Waiting for approval" value={data.owners.pending}>
-              {data.owners.pending > 0 && (
-                <button type="button" data-testid="review-requests" onClick={onReview}>
-                  Review
-                </button>
-              )}
-            </Total>
-            <Total testid="total-owners" label="Approved owners" value={data.owners.approved} />
-            <Total testid="total-done" label={`Reports made in ${month}`} value={data.reports.done} />
-            <Total
-              testid="total-failed"
-              label={`Failed in ${month}`}
-              value={data.reports.failed}
-              alert={data.reports.failed > 0}
-            />
-            <Total testid="total-running" label="Running now" value={data.reports.running} />
-          </div>
-          <div className="d-recent-head">
-            <h3>Recent reports</h3>
-            <button type="button" data-testid="show-all" aria-pressed={filter === "all"} onClick={() => choose("all")}>
-              All
-            </button>
-            <button
-              type="button"
-              data-testid="show-failed"
-              aria-pressed={filter === "failed"}
-              onClick={() => choose("failed")}
-            >
-              Failed only
-            </button>
-          </div>
-          {data.recent.length === 0 ? (
-            <p className="muted" data-testid="recent-empty">
-              {shown.filter === "failed" ? "No failed reports." : "No reports yet."}
-            </p>
-          ) : (
-            <table className="recent">
-              <thead>
-                <tr>
-                  <th scope="col">Business</th>
-                  <th scope="col">Result</th>
-                  <th scope="col">Created</th>
-                  <th scope="col">Reviews</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.recent.map((r) => (
-                  <RecentItem key={r.id} report={r} />
-                ))}
-              </tbody>
-            </table>
-          )}
-        </>
-      )}
-    </section>
-  );
-}
-
 export default function App() {
   // undefined = still checking, null = logged out
   const [user, setUser] = useState<User | null | undefined>(undefined);
-  const [adminView, setAdminView] = useState<"reports" | "requests" | "owners" | "dashboard">("reports");
+  const [adminView, setAdminView] = useState<AdminView>("dashboard"); // an admin lands there
+  const beforeSettings = useRef<AdminView>("dashboard");
   const [loggingOut, setLoggingOut] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -1920,7 +1483,7 @@ export default function App() {
   }, []);
 
   const onLost = useCallback(() => {
-    setAdminView("reports");
+    setAdminView("dashboard");
     setSettingsOpen(false);
     setUser(null);
   }, []);
@@ -1935,6 +1498,29 @@ export default function App() {
     }
     setLoggingOut(false);
     onLost();
+  }
+
+  if (user && user.role === "admin") {
+    const go = (view: AdminView) => {
+      if (view === "settings" && adminView !== "settings") beforeSettings.current = adminView;
+      setAdminView(view);
+    };
+    const nav = <AdminNav current={adminView} email={user.email} onGo={go} onLogout={() => void logout()} />;
+    if (adminView === "dashboard") return <Dashboard key={user.id} nav={nav} onLost={onLost} />;
+    return (
+      <>
+        <div className="rd rd-room rd-strip">{nav}</div>
+        <main className="page">
+          {adminView === "settings" ? (
+            <SettingsPanel onClose={() => setAdminView(beforeSettings.current)} onLost={onLost} />
+          ) : adminView === "owners" ? (
+            <OwnersPanel onLost={onLost} />
+          ) : (
+            <ReportPage key={user.id} user={user} onLost={onLost} />
+          )}
+        </main>
+      </>
+    );
   }
 
   return (
@@ -1955,21 +1541,6 @@ export default function App() {
                 {user.business_name}
               </span>
             )}
-            {user.role === "admin" && (
-              <button type="button" data-testid="dashboard-link" onClick={() => setAdminView("dashboard")}>
-                Dashboard
-              </button>
-            )}
-            {user.role === "admin" && (
-              <button type="button" data-testid="admin-link" onClick={() => setAdminView("requests")}>
-                Approval requests
-              </button>
-            )}
-            {user.role === "admin" && (
-              <button type="button" data-testid="owners-link" onClick={() => setAdminView("owners")}>
-                Owners
-              </button>
-            )}
             <button type="button" data-testid="settings-button" onClick={() => setSettingsOpen(true)}>
               Reply settings
             </button>
@@ -1980,19 +1551,7 @@ export default function App() {
           {settingsOpen && (
             <SettingsPanel onClose={() => setSettingsOpen(false)} onLost={onLost} />
           )}
-          {adminView === "dashboard" && user.role === "admin" ? (
-            <DashboardPanel
-              onBack={() => setAdminView("reports")}
-              onReview={() => setAdminView("requests")}
-              onLost={onLost}
-            />
-          ) : adminView === "requests" && user.role === "admin" ? (
-            <AdminPanel onBack={() => setAdminView("reports")} onLost={onLost} />
-          ) : adminView === "owners" && user.role === "admin" ? (
-            <OwnersPanel onBack={() => setAdminView("reports")} onLost={onLost} />
-          ) : (
-            <ReportPage key={user.id} user={user} onLost={onLost} />
-          )}
+          <ReportPage key={user.id} user={user} onLost={onLost} />
         </>
       )}
     </main>

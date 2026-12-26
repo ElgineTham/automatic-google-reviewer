@@ -3,6 +3,7 @@ import { fireEvent, screen, within } from "@testing-library/react";
 import {
   ADMIN, callsOf, fakeRes, maybe, OWNER, renderApp, setValue, setupFetch, tick, tid,
 } from "./helpers";
+import { body, server, state } from "./dashboard.server";
 
 function reqObj(over: Record<string, unknown> = {}) {
   return {
@@ -119,6 +120,7 @@ describe("AC-32 main screen", () => {
           return { ok: true, status: 204, headers: new Headers(), json: async () => ({}), text: async () => "" };
         }
         if (url === "/api/auth/login" && method === "POST") return fakeRes(200, ADMIN);
+        if (url === "/api/admin/dashboard") return fakeRes(200, body(state()));
         return undefined;
       },
     });
@@ -131,227 +133,113 @@ describe("AC-32 main screen", () => {
     fireEvent.click(tid("login-button"));
     await tick(0);
     expect(tid("account-email")).toHaveTextContent("admin@example.com");
+    fireEvent.click(tid("reports-link"));
+    await tick(0);
     expect((tid("name-input") as HTMLInputElement).value).toBe("");
   });
 });
 
-describe("AC-33 admin panel", () => {
-  function adminFetch(opts: {
-    lists?: unknown[][];
-    approve?: (id: string) => any;
-    reject?: (id: string, body: any) => any;
-  } = {}) {
-    let listN = 0;
-    const lists = opts.lists ?? [TWO_REQUESTS];
-    return setupFetch({
-      me: ADMIN,
-      route: (url, method, init) => {
-        if (url === "/api/admin/requests" && method === "GET") {
-          return fakeRes(200, lists[Math.min(listN++, lists.length - 1)]);
-        }
-        let m = url.match(/^\/api\/admin\/requests\/(\d+)\/approve$/);
-        if (m && method === "POST") {
-          return opts.approve ? opts.approve(m[1]) : fakeRes(200, reqObj({ id: Number(m[1]), status: "approved" }));
-        }
-        m = url.match(/^\/api\/admin\/requests\/(\d+)\/reject$/);
-        if (m && method === "POST") {
-          const body = JSON.parse(init!.body as string);
-          return opts.reject
-            ? opts.reject(m[1], body)
-            : fakeRes(200, reqObj({ id: Number(m[1]), status: "rejected", reason: body.reason }));
-        }
-        return undefined;
-      },
-    });
+/** The approval page is gone: its checks (web-accounts.md AC-33) now run on the dashboard cards. */
+describe("AC-33 approval requests, on the dashboard", () => {
+  const request = ({ id, business_name, business_address, email, created_at }: any) =>
+    ({ id, business_name, business_address, email, created_at });
+  const adminState = () => state({ requests: TWO_REQUESTS.map(request) });
+  const posts = (f: any) => callsOf(f, "POST", /^\/api\/admin\/requests\//);
+  const cards = () => screen.queryAllByTestId("need-request");
+
+  async function open(s = adminState(), decide?: () => any) {
+    const f = server(s, (_url, method) => (method === "POST" ? decide?.() : undefined));
+    await renderApp();
+    return f;
   }
 
-  async function openPanel() {
-    fireEvent.click(tid("admin-link"));
+  async function click(el: Element) {
+    fireEvent.click(el);
     await tick(0);
   }
 
-  it("AC-33: admin sees admin-link; the report page is shown first; name is empty", async () => {
-    adminFetch();
-    await renderApp();
-    expect(tid("admin-link")).toHaveTextContent("Approval requests");
-    expect(maybe("admin-panel")).toBeNull();
-    expect(tid("generate-button")).toBeInTheDocument();
-    expect((tid("name-input") as HTMLInputElement).value).toBe("");
-    expect(tid("account-email")).toHaveTextContent("admin@example.com");
+  it("AC-33: the admin sees the requests at once, in API order, with their details", async () => {
+    await open();
+    expect(maybe("admin-link")).toBeNull();
+    expect(cards()).toHaveLength(2);
+    expect(cards()[0]).toHaveTextContent("first@example.com");
+    expect(cards()[0]).toHaveTextContent("First Bistro");
+    expect(cards()[0]).toHaveTextContent("1 First St, Seattle, WA");
+    expect(cards()[1]).toHaveTextContent("second@example.com");
+    expect(cards()[1]).toHaveTextContent("Second Noodles");
+    expect(cards()[1]).toHaveTextContent("2 Second Ave, Bellevue, WA");
+    expect(within(cards()[0]).getByTestId("need-approve")).toHaveTextContent("Approve");
+    expect(within(cards()[0]).getByTestId("need-reject")).toHaveTextContent("Reject");
+    await click(within(cards()[0]).getByTestId("need-reject"));
+    expect((tid("need-reason") as HTMLInputElement).type).toBe("text");
   });
 
-  it("AC-33: clicking admin-link fetches pending requests and lists them in API order", async () => {
-    const f = adminFetch();
-    await renderApp();
-    expect(callsOf(f, "GET", /^\/api\/admin\/requests/)).toHaveLength(0);
-    await openPanel();
-    expect(callsOf(f, "GET", /^\/api\/admin\/requests/)).toHaveLength(1);
-    const panel = tid("admin-panel");
-    expect(maybe("generate-button")).toBeNull();
-    const items = within(panel).getAllByTestId("request-item");
-    expect(items).toHaveLength(2);
-    expect(items[0]).toHaveTextContent("first@example.com");
-    expect(items[0]).toHaveTextContent("First Bistro");
-    expect(items[0]).toHaveTextContent("1 First St, Seattle, WA");
-    expect(items[0]).toHaveTextContent("2026-12-10");
-    expect(items[1]).toHaveTextContent("second@example.com");
-    expect(items[1]).toHaveTextContent("Second Noodles");
-    expect(items[1]).toHaveTextContent("2 Second Ave, Bellevue, WA");
-    expect(items[1]).toHaveTextContent("2026-12-11");
-    expect(within(items[0]).getByTestId("approve-button")).toHaveTextContent("Approve");
-    expect(within(items[0]).getByTestId("reject-button")).toHaveTextContent("Reject");
-    expect((within(items[0]).getByTestId("reject-reason") as HTMLInputElement).type).toBe("text");
-    expect(panel).not.toHaveTextContent("No pending requests.");
-  });
-
-  it("AC-33: the fetch is for pending requests only (default endpoint)", async () => {
-    const f = adminFetch();
-    await renderApp();
-    await openPanel();
-    const calls = callsOf(f, "GET", /^\/api\/admin\/requests/);
-    const url: string = calls[0][0];
-    expect(["/api/admin/requests", "/api/admin/requests?status=pending"]).toContain(url);
-  });
-
-  it("AC-33: approve posts to the item's id then re-fetches once", async () => {
-    const f = adminFetch({ lists: [TWO_REQUESTS, [TWO_REQUESTS[1]]] });
-    await renderApp();
-    await openPanel();
-    const items = screen.getAllByTestId("request-item");
-    fireEvent.click(within(items[0]).getByTestId("approve-button"));
-    await tick(0);
-    expect(callsOf(f, "POST", "/api/admin/requests/11/approve")).toHaveLength(1);
-    expect(callsOf(f, "POST", /\/reject$/)).toHaveLength(0);
-    expect(callsOf(f, "GET", /^\/api\/admin\/requests/)).toHaveLength(2);
-    const after = screen.getAllByTestId("request-item");
-    expect(after).toHaveLength(1);
-    expect(after[0]).toHaveTextContent("second@example.com");
-    await tick(5000);
-    expect(callsOf(f, "GET", /^\/api\/admin\/requests/)).toHaveLength(2);
-  });
-
-  it("AC-33: reject with an empty reason shows an inline error and sends nothing", async () => {
-    const f = adminFetch();
-    await renderApp();
-    await openPanel();
-    const items = screen.getAllByTestId("request-item");
-    fireEvent.click(within(items[0]).getByTestId("reject-button"));
-    await tick(0);
-    expect(within(screen.getAllByTestId("request-item")[0]).getByTestId("request-error"))
-      .toHaveTextContent("Enter a reason for rejecting.");
-    expect(callsOf(f, "POST", /\/reject$/)).toHaveLength(0);
-    expect(callsOf(f, "GET", /^\/api\/admin\/requests/)).toHaveLength(1);
-    // the other item has no error
-    expect(within(screen.getAllByTestId("request-item")[1]).queryByTestId("request-error")).toBeNull();
-  });
-
-  it("AC-33: a whitespace-only reason counts as empty", async () => {
-    const f = adminFetch();
-    await renderApp();
-    await openPanel();
-    const item = screen.getAllByTestId("request-item")[0];
-    fireEvent.change(within(item).getByTestId("reject-reason"), { target: { value: "   " } });
-    fireEvent.click(within(item).getByTestId("reject-button"));
-    await tick(0);
-    expect(within(screen.getAllByTestId("request-item")[0]).getByTestId("request-error"))
-      .toHaveTextContent("Enter a reason for rejecting.");
-    expect(callsOf(f, "POST", /\/reject$/)).toHaveLength(0);
-  });
-
-  it("AC-33: reject sends the trimmed reason as JSON, then re-fetches once", async () => {
-    const f = adminFetch({ lists: [TWO_REQUESTS, [TWO_REQUESTS[0]]] });
-    await renderApp();
-    await openPanel();
-    const item = screen.getAllByTestId("request-item")[1];
-    fireEvent.change(within(item).getByTestId("reject-reason"), { target: { value: " Not a restaurant " } });
-    fireEvent.click(within(item).getByTestId("reject-button"));
-    await tick(0);
-    const posts = callsOf(f, "POST", "/api/admin/requests/12/reject");
-    expect(posts).toHaveLength(1);
-    expect(JSON.parse(posts[0][1].body)).toEqual({ reason: "Not a restaurant" });
-    expect(callsOf(f, "POST", /\/approve$/)).toHaveLength(0);
-    expect(callsOf(f, "GET", /^\/api\/admin\/requests/)).toHaveLength(2);
-    const after = screen.getAllByTestId("request-item");
-    expect(after).toHaveLength(1);
-    expect(after[0]).toHaveTextContent("first@example.com");
-  });
-
-  it("AC-33: an empty list shows No pending requests.", async () => {
-    adminFetch({ lists: [[]] });
-    await renderApp();
-    await openPanel();
-    expect(tid("admin-panel")).toHaveTextContent("No pending requests.");
-    expect(screen.queryAllByTestId("request-item")).toHaveLength(0);
-  });
-
-  it("AC-33: after the last request is decided the list shows No pending requests.", async () => {
-    adminFetch({ lists: [[TWO_REQUESTS[0]], []] });
-    await renderApp();
-    await openPanel();
-    fireEvent.click(within(screen.getAllByTestId("request-item")[0]).getByTestId("approve-button"));
-    await tick(0);
-    expect(tid("admin-panel")).toHaveTextContent("No pending requests.");
-  });
-
-  it("AC-33: a non-2xx decision shows the error text in that item and does not re-fetch", async () => {
-    const f = adminFetch({
-      approve: () => fakeRes(409, { error: "This request has already been decided." }),
-    });
-    await renderApp();
-    await openPanel();
-    const items = screen.getAllByTestId("request-item");
-    fireEvent.click(within(items[1]).getByTestId("approve-button"));
-    await tick(0);
-    const after = screen.getAllByTestId("request-item");
-    expect(within(after[1]).getByTestId("request-error"))
-      .toHaveTextContent("This request has already been decided.");
-    expect(within(after[0]).queryByTestId("request-error")).toBeNull();
-    expect(after).toHaveLength(2);
-    expect(callsOf(f, "GET", /^\/api\/admin\/requests/)).toHaveLength(1);
-  });
-
-  it("AC-33: a non-JSON decision failure shows the generic message", async () => {
-    adminFetch({ reject: () => fakeRes(500, "<html>boom</html>", { raw: true }) });
-    await renderApp();
-    await openPanel();
-    const item = screen.getAllByTestId("request-item")[0];
-    fireEvent.change(within(item).getByTestId("reject-reason"), { target: { value: "because" } });
-    fireEvent.click(within(item).getByTestId("reject-button"));
-    await tick(0);
-    expect(within(screen.getAllByTestId("request-item")[0]).getByTestId("request-error"))
-      .toHaveTextContent("Something went wrong. Please try again.");
-  });
-
-  it("AC-33: back-to-reports returns to the report page", async () => {
-    adminFetch();
-    await renderApp();
-    await openPanel();
-    expect(maybe("generate-button")).toBeNull();
-    fireEvent.click(tid("back-to-reports"));
-    await tick(0);
-    expect(maybe("admin-panel")).toBeNull();
+  it("AC-33: the admin's report page is in the menu and its name field is empty", async () => {
+    await open();
+    await click(tid("reports-link"));
     expect(tid("generate-button")).toBeInTheDocument();
     expect(tid("history")).toBeInTheDocument();
+    expect((tid("name-input") as HTMLInputElement).value).toBe("");
+    expect(maybe("need-request")).toBeNull();
   });
 
-  it("AC-33/32: a 401 from the admin list shows the auth screen", async () => {
-    setupFetch({
-      me: ADMIN,
-      route: (url, method) =>
-        url === "/api/admin/requests" && method === "GET"
-          ? fakeRes(401, { error: "Not logged in." })
-          : undefined,
-    });
-    await renderApp();
-    await openPanel();
+  it("AC-33: approve posts once to that request's id and only that card goes", async () => {
+    const f = await open();
+    await click(within(cards()[0]).getByTestId("need-approve"));
+    await tick(5000);
+    expect(posts(f).map((c) => c[0])).toEqual(["/api/admin/requests/11/approve"]);
+    expect(cards()).toHaveLength(1);
+    expect(cards()[0]).toHaveTextContent("second@example.com");
+  });
+
+  it.each(["", "   "])("AC-33: the reason %j sends nothing", async (text) => {
+    const f = await open();
+    await click(within(cards()[0]).getByTestId("need-reject"));
+    setValue("need-reason", text);
+    await click(tid("need-reject-confirm"));
+    expect(posts(f)).toHaveLength(0);
+    expect(cards()).toHaveLength(2);
+  });
+
+  it("AC-33: reject sends the trimmed reason as JSON", async () => {
+    const f = await open();
+    await click(within(cards()[1]).getByTestId("need-reject"));
+    setValue("need-reason", " Not a restaurant ");
+    await click(tid("need-reject-confirm"));
+    expect(posts(f).map((c) => c[0])).toEqual(["/api/admin/requests/12/reject"]);
+    expect(JSON.parse(posts(f)[0][1].body)).toEqual({ reason: "Not a restaurant" });
+    expect(cards()).toHaveLength(1);
+    expect(cards()[0]).toHaveTextContent("first@example.com");
+  });
+
+  it("AC-33: with no requests, and after the last one is decided, Nothing needs you", async () => {
+    await open(state({ requests: [adminState().requests[0]] }));
+    await click(within(cards()[0]).getByTestId("need-approve"));
+    expect(tid("needs-title")).toHaveTextContent("Nothing needs you");
+    expect(cards()).toHaveLength(0);
+  });
+
+  it("AC-33: a failed decision shows its text on that card only", async () => {
+    const message = "Database is locked.";
+    await open(adminState(), () => fakeRes(500, { error: message }));
+    await click(within(cards()[1]).getByTestId("need-approve"));
+    expect(cards()).toHaveLength(2);
+    expect(cards()[1]).toHaveTextContent(message);
+    expect(cards()[0]).not.toHaveTextContent(message);
+  });
+
+  it("AC-33/32: a 401 from a decision shows the auth screen", async () => {
+    await open(adminState(), () => fakeRes(401, { error: "Not logged in." }));
+    await click(within(cards()[0]).getByTestId("need-approve"));
     expect(tid("login-tab")).toBeInTheDocument();
-    expect(maybe("admin-panel")).toBeNull();
+    expect(maybe("dashboard-panel")).toBeNull();
   });
 
-  it("AC-33: owners never see admin-link", async () => {
+  it("AC-33: owners never see the requests", async () => {
     setupFetch({ me: OWNER });
     await renderApp();
-    expect(maybe("admin-link")).toBeNull();
-    expect(maybe("admin-panel")).toBeNull();
+    for (const id of ["admin-link", "dashboard-panel", "need-request", "need-approve"]) {
+      expect(maybe(id), id).toBeNull();
+    }
   });
 });

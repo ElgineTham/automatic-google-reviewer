@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 
 from .errors import NO_API_KEY_MESSAGE, ExtractionError, InputError, MissingAPIKeyError
 from .models import (
@@ -18,12 +19,32 @@ _MAX_BATCH_TEXTS = 100
 REPLY_TONES: tuple[str, ...] = ("warm", "professional", "casual")
 MAX_TOKENS_REPLY = 4000
 MAX_REPLY_CHARS = 1500
+
+# Prices in nano-dollars per token, from Anthropic's pricing page, checked December 25, 2026.
+# model: (input, output, input and output when a request's input is over _LONG_INPUT_TOKENS)
+_PRICES = {"claude-haiku-5-5": (100, 500, 500, 2500)}
+_LONG_INPUT_TOKENS = 100_000
 REPLY_SCHEMA: dict = {
     "type": "object",
     "properties": {"reply": {"type": "string"}},
     "required": ["reply"],
     "additionalProperties": False,
 }
+
+def _answer_cost(message, asked_model: str) -> int | None:
+    """What one answer cost in nano-dollars; None if the model or a token count is unknown."""
+    model = getattr(message, "model", None)
+    if not isinstance(model, str) or not model:
+        model = asked_model
+    # An alias can be answered under its dated name, e.g. claude-haiku-5-5-20261001.
+    price = _PRICES.get(re.sub(r"-\d{8}$", "", model))
+    usage = getattr(message, "usage", None)
+    tokens = [getattr(usage, name, None) for name in ("input_tokens", "output_tokens")]
+    if price is None or any(type(n) is not int or n < 0 for n in tokens):
+        return None
+    in_price, out_price = price[2:] if tokens[0] > _LONG_INPUT_TOKENS else price[:2]
+    return tokens[0] * in_price + tokens[1] * out_price
+
 
 def _mention_item(with_id: bool) -> dict:
     props: dict = {}
@@ -326,6 +347,18 @@ class ClaudeExtractor:
             raise MissingAPIKeyError(NO_API_KEY_MESSAGE)
         self._api_key = key
         self._model = model
+        self._cost: int | None = 0
+        self._cost_lock = threading.Lock()  # batches are answered on parallel threads
+
+    @property
+    def cost_nanousd(self) -> int | None:
+        """What every answer so far cost; None once any answer's cost can't be known."""
+        return self._cost
+
+    def _add_cost(self, message) -> None:
+        cost = _answer_cost(message, self._model)
+        with self._cost_lock:
+            self._cost = None if cost is None or self._cost is None else self._cost + cost
 
     def _ask(self, prompt: str, max_tokens: int, what: str, schema: dict) -> str:
         """One Messages API call; returns the reply text. Thread-safe: a client per call."""
@@ -339,6 +372,7 @@ class ClaudeExtractor:
                 messages=[{"role": "user", "content": prompt}],
                 output_config={"format": {"type": "json_schema", "schema": schema}},
             )
+            self._add_cost(message)  # first: an unusable answer is paid for too
             stop_reason = getattr(message, "stop_reason", None)
             reply = "".join(
                 block.text for block in message.content if getattr(block, "type", None) == "text"

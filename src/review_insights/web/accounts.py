@@ -65,6 +65,14 @@ CREATE TABLE IF NOT EXISTS user_settings (
     reply_tone TEXT NOT NULL,
     reply_sign_off TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ai_costs (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    report_id INTEGER,
+    kind TEXT NOT NULL,
+    nanousd INTEGER,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS report_steps (
     report_id INTEGER,
     step INTEGER,
@@ -88,6 +96,12 @@ def init_schema(path) -> None:
             conn.execute("ALTER TABLE reports ADD COLUMN owner_id INTEGER")
         if "reviews_saved" not in cols:
             conn.execute("ALTER TABLE reports ADD COLUMN reviews_saved INTEGER NOT NULL DEFAULT 0")
+        if "handled_at" not in cols:
+            conn.execute("ALTER TABLE reports ADD COLUMN handled_at TEXT DEFAULT NULL")
+        # owner_id is stored after the report's HTML; without this, looking an owner's reports
+        # up means reading through all of it.
+        conn.execute("CREATE INDEX IF NOT EXISTS reports_owner_status "
+                     "ON reports(owner_id, status, created_at, id)")
         cols = [r["name"] for r in conn.execute("PRAGMA table_info(users)")]
         if "report_limit" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN report_limit INTEGER NOT NULL DEFAULT 5")

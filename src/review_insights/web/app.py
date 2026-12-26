@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import json
+import logging
 import os
 import re
 import sqlite3
@@ -27,6 +29,8 @@ from ..extractor import REPLY_TONES, ClaudeExtractor
 from ..render import render_html
 from ..report import build_report
 
+logger = logging.getLogger(__name__)
+
 MAX_UPLOAD_BYTES = 5_242_880
 ALLOWED_EXTENSIONS = (".csv", ".json", ".jsonl", ".ndjson", ".xlsx")
 BUSY_MESSAGE = "A report is already being generated. Try again when it finishes."
@@ -39,6 +43,35 @@ SIGNUP_LIMIT_MESSAGE = "Too many sign-up requests right now. Try again later."
 MAX_SIGNUPS_PER_HOUR = 20
 MAX_PENDING_OWNERS = 50
 SEATTLE = ZoneInfo("America/Los_Angeles")  # report months are Seattle calendar months
+UNDO_SECONDS = 600
+ATTENTION_SECONDS = 1_209_600  # 14 days
+LATEST_REPORTS = 7
+
+_CLAUDE_FAILED = "Claude request failed:"
+# What the start of a stored error says went wrong.
+_REASONS = (
+    ("cut_off", "Claude's reply was cut off"),
+    ("garbled", "LLM reply"),
+    ("garbled", "extractor returned"),
+    ("refused", "Claude refused"),
+)
+# For a failed request, what the rest of the message contains; checked in this order.
+_REQUEST_REASONS = (
+    ("credit", ("credit balance", "billing_error")),
+    ("key", ("authentication_error", "permission_error")),
+    ("busy", ("rate_limit_error", "overloaded_error")),
+)
+
+# A report as the dashboard reads it. The join leaves out reports made before accounts existed.
+_DASHBOARD_REPORT = (
+    "SELECT r.id, u.role AS account, r.owner_id, "
+    "CASE WHEN u.role='owner' THEN u.business_name END AS business_name, u.email, r.status, "
+    "CASE WHEN r.status='failed' THEN r.error END AS error, r.handled_at, r.review_count, "
+    "r.created_at, r.finished_at, c.nanousd AS cost_nanousd "
+    "FROM reports r JOIN users u ON u.id = r.owner_id "
+    "LEFT JOIN ai_costs c ON c.report_id = r.id AND c.kind = 'report' "
+)
+_NEWEST_FIRST = " ORDER BY r.created_at DESC, r.id DESC"
 
 MAX_STEP = 999
 # A report runs its own script, but cut off from the app's origin, login and data.
@@ -64,6 +97,37 @@ def _month(ts: float) -> tuple[str, str, datetime.date]:
     start = datetime.datetime(local.year, local.month, 1, tzinfo=SEATTLE)
     end = (start + datetime.timedelta(days=32)).replace(day=1)
     return accounts.fmt_time(start.timestamp()), accounts.fmt_time(end.timestamp()), end.date()
+
+
+def _reason(error: str | None) -> str:
+    """A short code for why a report failed, from the start of its stored error."""
+    error = error or ""
+    for reason, start in _REASONS:
+        if error.startswith(start):
+            return reason
+    if error.startswith(_CLAUDE_FAILED):
+        detail = error[len(_CLAUDE_FAILED):].lower()
+        for reason, words in _REQUEST_REASONS:
+            if any(word in detail for word in words):
+                return reason
+        return "connection"
+    return "restart" if error.startswith(RESTART_MESSAGE) else "other"
+
+
+def _dashboard_report(row: sqlite3.Row, month_start: str, month_end: str) -> dict:
+    report = {key: row[key] for key in ("id", "account", "owner_id", "business_name", "email",
+                                        "status", "error")}
+    day = None
+    if month_start <= row["created_at"] < month_end:
+        created = datetime.datetime.fromisoformat(row["created_at"].replace("Z", "+00:00"))
+        day = created.astimezone(SEATTLE).day
+    report.update(
+        reason=_reason(row["error"]) if row["status"] == "failed" else None,
+        handled=row["handled_at"] is not None,
+        review_count=row["review_count"], created_at=row["created_at"],
+        finished_at=row["finished_at"], day=day, cost_nanousd=row["cost_nanousd"],
+    )
+    return report
 
 
 def _error(status: int, message: str) -> JSONResponse:
@@ -95,16 +159,19 @@ class _Store:
         conn.row_factory = sqlite3.Row
         return _Closing(conn)
 
-    def insert(self, owner_id: int, **f) -> int:
+    def insert(self, owner_id: int, **f) -> int | None:
+        """Add a running report. None, adding nothing, if the account is not approved (any more)."""
         with self._conn() as conn:
+            # One statement, so an admin's undo cannot land between the check and the insert.
             cur = conn.execute(
                 "INSERT INTO reports (restaurant_name, restaurant_type, file_name, end_date, days, "
                 "status, error, review_count, skipped_count, created_at, finished_at, owner_id) "
-                "VALUES (?, ?, ?, ?, ?, 'running', NULL, ?, ?, ?, NULL, ?)",
+                "SELECT ?, ?, ?, ?, ?, 'running', NULL, ?, ?, ?, NULL, id "
+                "FROM users WHERE id=? AND status='approved'",
                 (f["restaurant_name"], f["restaurant_type"], f["file_name"], f["end_date"],
                  f["days"], f["review_count"], f["skipped_count"], self._now(), owner_id),
             )
-            return cur.lastrowid
+            return cur.lastrowid if cur.rowcount else None
 
     def finish(self, report_id: int, status: str, error: str | None, html: str | None) -> None:
         with self._conn() as conn:
@@ -284,8 +351,33 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
         with state_lock:
             state["busy"] = False
 
+    def save_cost(extractor, kind: str, user_id: int | None = None,
+                  report_id: int | None = None) -> None:
+        """Keep what a report or draft attempt cost. It never makes either one fail.
+
+        A report's row takes its owner and time from the report; a draft's is timed now.
+        """
+        try:
+            if not hasattr(extractor, "cost_nanousd"):
+                return
+            cost = extractor.cost_nanousd
+            with store._conn() as conn:
+                if kind == "report":
+                    conn.execute(
+                        "INSERT INTO ai_costs (user_id, report_id, kind, nanousd, created_at) "
+                        "SELECT owner_id, id, 'report', ?, created_at FROM reports WHERE id=?",
+                        (cost, report_id))
+                else:
+                    conn.execute(
+                        "INSERT INTO ai_costs (user_id, report_id, kind, nanousd, created_at) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (user_id, report_id, kind, cost, accounts.fmt_time(clock())))
+        except Exception:
+            logger.exception("Could not save the cost of a %s", kind)
+
     def run_job(report_id, reviews, extractor, end_date, days, name, rtype) -> None:
         try:
+            failure = None
             try:
                 planner = extractor if callable(getattr(extractor, "plan", None)) else None
                 report = build_report(
@@ -297,13 +389,19 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
                 negatives = [r for r in reviews if start <= r.date <= end_date and r.rating <= 2
                              and r.text.strip()]  # star-only reviews are never saved
                 negatives.sort(key=lambda r: r.date, reverse=True)  # stable: ties keep file order
-                store.finish_done(report_id, html, negatives)
-            except ExtractionError as exc:
-                store.finish(report_id, "failed", str(exc), None)
-            except InputError as exc:
-                store.finish(report_id, "failed", str(exc), None)
+            except (ExtractionError, InputError) as exc:
+                failure = str(exc)
             except Exception:
-                store.finish(report_id, "failed", UNEXPECTED_MESSAGE, None)
+                failure = UNEXPECTED_MESSAGE
+            # Before the report is marked finished, so a finished report already has its cost.
+            save_cost(extractor, "report", report_id=report_id)
+            if failure is None:
+                try:
+                    store.finish_done(report_id, html, negatives)
+                except Exception:
+                    failure = UNEXPECTED_MESSAGE
+            if failure is not None:
+                store.finish(report_id, "failed", failure, None)
         finally:
             release()
 
@@ -359,6 +457,8 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
                 days=fields["days"], review_count=len(result.reviews),
                 skipped_count=len(result.skipped),
             )
+            if report_id is None:  # the approval was undone while this upload was on its way
+                return not_logged_in()
             args = (report_id, result.reviews, extractor, fields["end_date"], fields["days"],
                     fields["restaurant_name"], fields["restaurant_type"])
             started = True
@@ -368,6 +468,7 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
                 try:
                     threading.Thread(target=run_job, args=args, daemon=True).start()
                 except Exception:
+                    save_cost(extractor, "report", report_id=report_id)
                     store.finish(report_id, "failed", UNEXPECTED_MESSAGE, None)
                     release()
         finally:
@@ -568,35 +669,130 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
             owners.append(owner)
         return owners
 
-    def overview(status: str) -> dict:
-        """This month's totals and the newest reports, all read from one snapshot."""
-        month_start, month_end, resets_on = _month(clock())
-        only = " WHERE r.status='failed'" if status == "failed" else ""
+    def dashboard() -> dict:
+        """Everything on the admin dashboard, all read from one snapshot."""
+        now = clock()
+        month_start, month_end, resets_on = _month(now)
+        last_day = resets_on - datetime.timedelta(days=1)
+        month = (month_start, month_end)
         conn = db()
         try:
-            # One read transaction: a report can't finish between these queries.
+            # One read transaction: nothing can change between these queries.
             conn.execute("BEGIN")
-            owners = dict.fromkeys(("approved", "pending", "rejected"), 0)
-            owners.update(conn.execute(
-                "SELECT status, COUNT(*) FROM users WHERE role='owner' GROUP BY status").fetchall())
-            reports = dict.fromkeys(("done", "failed", "running"), 0)
-            # The join leaves out reports made before accounts existed.
-            reports.update(conn.execute(
-                "SELECT r.status, COUNT(*) FROM reports r JOIN users u ON u.id = r.owner_id "
-                "WHERE r.created_at >= ? AND r.created_at < ? GROUP BY r.status",
-                (month_start, month_end)).fetchall())
-            recent = conn.execute(
-                "SELECT r.id, u.role AS account, "
-                "CASE WHEN u.role='owner' THEN u.business_name END AS business_name, u.email, "
-                "r.status, CASE WHEN r.status='failed' THEN r.error END AS error, "
-                "r.review_count, r.created_at, r.finished_at "
-                f"FROM reports r JOIN users u ON u.id = r.owner_id{only} "
-                "ORDER BY r.created_at DESC, r.id DESC LIMIT 20").fetchall()
+            pending = conn.execute(
+                "SELECT id, business_name, business_address, email, created_at FROM users "
+                "WHERE role='owner' AND status='pending' ORDER BY created_at, id").fetchall()
+            rows = conn.execute(
+                _DASHBOARD_REPORT + "WHERE (r.created_at >= ? AND r.created_at < ?) "
+                "OR r.status = 'running'" + _NEWEST_FIRST, month).fetchall()
+            attention = conn.execute(
+                _DASHBOARD_REPORT + "WHERE r.status='failed' AND r.handled_at IS NULL "
+                "AND r.created_at >= ? AND NOT EXISTS (SELECT 1 FROM reports d "
+                "WHERE d.owner_id = r.owner_id AND d.status='done' AND "
+                "(d.created_at > r.created_at OR (d.created_at = r.created_at AND d.id > r.id)))"
+                + _NEWEST_FIRST, (accounts.fmt_time(now - ATTENTION_SECONDS),)).fetchall()
+            latest = conn.execute(
+                _DASHBOARD_REPORT + _NEWEST_FIRST + " LIMIT ?", (LATEST_REPORTS,)).fetchall()
+            owners = conn.execute(
+                "SELECT u.id, u.business_name, u.email, u.report_limit, "
+                "COUNT(r.id) AS month_count FROM users u LEFT JOIN reports r "
+                "ON r.owner_id = u.id AND r.status IN ('done', 'running') "
+                "AND r.created_at >= ? AND r.created_at < ? "
+                "WHERE u.role='owner' AND u.status='approved' GROUP BY u.id", month).fetchall()
+            spent = dict(conn.execute(
+                "SELECT kind, SUM(nanousd) FROM ai_costs "
+                "WHERE created_at >= ? AND created_at < ? GROUP BY kind", month).fetchall())
         finally:
             conn.close()
-        month = resets_on - datetime.timedelta(days=1)
-        return {"month": f"{month:%Y-%m}", "owners": owners, "reports": reports,
-                "recent": [dict(row) for row in recent]}
+
+        def shaped(found):
+            return [_dashboard_report(row, month_start, month_end) for row in found]
+
+        reports = shaped(rows)
+        this_month = [r for r in reports if r["day"] is not None]
+        totals = {status: sum(r["status"] == status for r in this_month)
+                  for status in ("done", "failed")}
+        totals["running"] = sum(r["status"] == "running" for r in reports)
+        owners = sorted(owners, key=lambda o: (-o["month_count"] / o["report_limit"],
+                                               o["business_name"], o["id"]))
+        return {
+            "month": f"{last_day:%Y-%m}",
+            "today": datetime.datetime.fromtimestamp(now, SEATTLE).day,
+            "days": last_day.day,
+            "totals": totals,
+            "cost": {
+                "reports_nanousd": spent.get("report") or 0,
+                "drafts_nanousd": spent.get("draft") or 0,
+                "unknown": sum(r["status"] != "running" and r["cost_nanousd"] is None
+                               for r in this_month),
+            },
+            "requests": [{**dict(row), "created_at": accounts.fmt_time(row["created_at"])}
+                         for row in pending],
+            "attention": shaped(attention),
+            "reports": reports,
+            "latest": shaped(latest),
+            "owners": [{key: o[key] for key in ("id", "business_name", "email", "month_count",
+                                                "report_limit")} for o in owners],
+        }
+
+    def set_handled(raw_id: str, body) -> dict:
+        if not (isinstance(body, dict) and set(body) == {"handled"}
+                and type(body["handled"]) is bool):
+            raise _ApiError(400, "Invalid request.")
+        handled = body["handled"]
+        rid = parse_id(raw_id)
+        conn = db()
+        try:
+            changed = 0
+            if rid is not None:
+                # Repeating it keeps the time it was first handled.
+                changed = conn.execute(
+                    "UPDATE reports SET handled_at = CASE WHEN ? THEN COALESCE(handled_at, ?) END "
+                    "WHERE id=? AND status='failed' AND owner_id IN (SELECT id FROM users)",
+                    (handled, accounts.fmt_time(clock()), rid)).rowcount
+            if not changed:
+                raise _ApiError(404, NOT_FOUND_MESSAGE)
+            conn.commit()
+        finally:
+            conn.close()
+        return {"id": rid, "handled": handled}
+
+    def undo_decision(raw_id: str, raw_body: bytes) -> dict:
+        decided_at = None  # without a body, whatever the latest decision is
+        if raw_body:
+            try:
+                body = json.loads(raw_body)
+            except (ValueError, RecursionError):
+                body = None
+            if not (isinstance(body, dict) and set(body) == {"decided_at"}
+                    and isinstance(body["decided_at"], str)):
+                raise _ApiError(400, "Invalid request.")
+            decided_at = body["decided_at"]
+        uid = parse_id(raw_id)
+        conn = db()
+        try:
+            conn.execute("BEGIN IMMEDIATE")  # so two admins can't both undo, or decide in between
+            row = None
+            if uid is not None:
+                row = conn.execute("SELECT * FROM users WHERE id=? AND role='owner'", (uid,)).fetchone()
+            if row is None:
+                raise _ApiError(404, "Request not found.")
+            if row["status"] == "pending":
+                raise _ApiError(409, "This request is already waiting.")
+            if decided_at is not None and decided_at != accounts.fmt_time(row["decided_at"]):
+                raise _ApiError(409, "This decision has changed since.")
+            if row["decided_at"] is None or clock() - row["decided_at"] > UNDO_SECONDS:
+                raise _ApiError(409, "Too late to undo.")
+            if conn.execute("SELECT 1 FROM reports WHERE owner_id=?", (uid,)).fetchone():
+                raise _ApiError(409, "This owner has already made a report.")
+            conn.execute("UPDATE users SET status='pending', reason=NULL, decided_at=NULL WHERE id=?",
+                         (uid,))
+            conn.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
+            conn.commit()
+            return accounts.request_object(
+                conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone())
+        finally:
+            conn.close()
 
     def set_limit(raw_id: str, body) -> dict:
         uid = parse_id(raw_id)
@@ -695,14 +891,30 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
             return err
         return await run_in_threadpool(owners_list)
 
-    @app.get("/api/admin/overview")
-    async def admin_overview(request: Request, status: str = "all"):
+    @app.get("/api/admin/dashboard")
+    async def admin_dashboard(request: Request):
         _, err = await require_admin(request)
         if err:
             return err
-        if status not in ("all", "failed"):
-            return _error(400, "status must be all or failed.")
-        return await run_in_threadpool(overview, status)
+        return await run_in_threadpool(dashboard)
+
+    @app.put("/api/admin/reports/{report_id}/handled")
+    async def admin_handled(request: Request, report_id: str):
+        _, err = await require_admin(request)
+        if err:
+            return err
+        try:
+            body = await request.json()
+        except Exception:
+            body = None
+        return await run_in_threadpool(set_handled, report_id, body)
+
+    @app.post("/api/admin/requests/{request_id}/undo")
+    async def admin_undo(request: Request, request_id: str):
+        _, err = await require_admin(request)
+        if err:
+            return err
+        return await run_in_threadpool(undo_decision, request_id, await request.body())
 
     @app.put("/api/admin/owners/{owner_id}/limit")
     async def admin_owner_limit(request: Request, owner_id: str):
@@ -901,6 +1113,8 @@ def create_app(db_path, *, extractor_factory=None, run_jobs_inline: bool = False
             return _error(502, "Couldn't write a reply draft. Please try again.")
         except Exception:
             return _error(500, "Unexpected error while writing the reply draft.")
+        finally:
+            save_cost(extractor, "draft", user["id"], row["report_id"])
         drafted_at = accounts.fmt_time(clock())
         conn = db()
         try:

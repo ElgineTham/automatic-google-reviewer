@@ -621,6 +621,14 @@ def test_ac22_images_hold_no_local_files_or_tests(stack, tmp_path, which):
     assert [n for n in names if re.search(r"(^|/)(bin/node|bin/npm)$", n)] == []
 
 
+def test_contract_no_built_file_name_looks_like_an_advert(stack, tmp_path):
+    """specs/admin-dashboard-redesign.md, clarification 8: content blockers hide such files."""
+    names, _ = image_files(stack, "frontend", tmp_path)
+    built = [n.rsplit("/", 1)[1] for n in names if re.search(r"(^|/)assets/[^/]+$", n)]
+    assert [n for n in built if n.endswith(".js")], names[:50]
+    assert [n for n in built if re.match(r"(?i)(ad|ads|advert|banner|sponsor|promo)([-_.]|$)", n)] == []
+
+
 def test_contract_backend_image(stack, tmp_path):
     info = json.loads(run(["docker", "image", "inspect", stack.images["backend"]]).stdout)[0]
     words = (info["Config"].get("Entrypoint") or []) + (info["Config"].get("Cmd") or [])

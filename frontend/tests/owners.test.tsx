@@ -4,6 +4,7 @@ import { fireEvent, screen, within } from "@testing-library/react";
 import {
   ADMIN, callsOf, fakeRes, maybe, OWNER, renderApp, setupFetch, tick, tid,
 } from "./helpers";
+import { body, state } from "./dashboard.server";
 
 const GENERIC = "Something went wrong. Please try again.";
 const OWNERS_URL = /^\/api\/admin\/owners/;
@@ -50,7 +51,7 @@ function adminFetch(answers: Array<() => any> = [() => fakeRes(200, THREE)]) {
       if (url === "/api/admin/owners" && method === "GET") {
         return answers[Math.min(n++, answers.length - 1)]();
       }
-      if (url === "/api/admin/requests" && method === "GET") return fakeRes(200, []);
+      if (url === "/api/admin/dashboard" && method === "GET") return fakeRes(200, body(state()));
       return undefined;
     },
   });
@@ -93,12 +94,12 @@ function row(el: HTMLElement) {
   };
 }
 
-function expectOnly(view: "report" | "admin" | "owners") {
+function expectOnly(view: "report" | "dashboard" | "owners") {
   expect({
     report: maybe("generate-button") !== null,
-    admin: maybe("admin-panel") !== null,
+    dashboard: maybe("dashboard-panel") !== null,
     owners: maybe("owners-panel") !== null,
-  }).toEqual({ report: view === "report", admin: view === "admin", owners: view === "owners" });
+  }).toEqual({ report: view === "report", dashboard: view === "dashboard", owners: view === "owners" });
 }
 
 function expectNoList() {
@@ -108,14 +109,15 @@ function expectNoList() {
 }
 
 describe("AC-4 owners list", () => {
-  it("AC-4: an admin sees both buttons and nothing is fetched until Owners is clicked", async () => {
+  it("AC-4: an admin sees the menu and no owners are fetched until Owners is clicked", async () => {
     const f = adminFetch();
     await renderApp();
-    expect(tid("admin-link")).toHaveTextContent("Approval requests");
+    expect(tid("dashboard-link")).toHaveTextContent("Dashboard");
+    expect(maybe("admin-link")).toBeNull();
     expect(tid("owners-link").textContent!.trim()).toBe("Owners");
     expect(tid("owners-link").tagName).toBe("BUTTON");
     expect(gets(f)).toHaveLength(0);
-    expectOnly("report");
+    expectOnly("dashboard");
   });
 
   it("AC-4: Owners makes exactly one GET with no parameters and shows heading and summary", async () => {
@@ -127,7 +129,7 @@ describe("AC-4 owners list", () => {
     expect(gets(f)[0][0]).toBe("/api/admin/owners");
     const panel = tid("owners-panel");
     expect(within(panel).getByRole("heading", { name: "Owners" })).toBeInTheDocument();
-    expect(within(panel).getByTestId("back-to-reports")).toBeInTheDocument();
+    expect(maybe("back-to-reports")).toBeNull();
     expect(text(panel, "owners-summary")).toBe("3 owners: 1 approved, 1 waiting, 1 rejected");
     expect(maybe("owners-loading")).toBeNull();
     expect(maybe("owners-empty")).toBeNull();
@@ -196,7 +198,7 @@ describe("AC-4 owners list", () => {
     const f = adminFetch([list(THREE), list([ownerObj({ business_name: "Renamed Bistro" })])]);
     await renderApp();
     await open();
-    await click("back-to-reports");
+    await click("reports-link");
     expect(gets(f)).toHaveLength(1);
     await open();
     expect(gets(f)).toHaveLength(2);
@@ -224,7 +226,7 @@ describe("AC-4 owners list", () => {
     adminFetch([list(THREE), () => d.promise]);
     await renderApp();
     await open();
-    await click("back-to-reports");
+    await click("reports-link");
     await open();
     expect(tid("owners-loading")).toBeInTheDocument();
     expectNoList();
@@ -235,34 +237,35 @@ describe("AC-5 switching views", () => {
   it("AC-5: exactly one view after every switch, one GET per opening", async () => {
     const f = adminFetch();
     await renderApp();
-    expectOnly("report");
-    const steps: Array<[string, "report" | "admin" | "owners", number]> = [
+    expectOnly("dashboard");
+    const steps: Array<[string, "report" | "dashboard" | "owners", number]> = [
       ["owners-link", "owners", 1],
-      ["admin-link", "admin", 1],
+      ["dashboard-link", "dashboard", 1],
       ["owners-link", "owners", 2],
-      ["back-to-reports", "report", 2],
-      ["admin-link", "admin", 2],
-      ["back-to-reports", "report", 2],
+      ["reports-link", "report", 2],
+      ["dashboard-link", "dashboard", 2],
+      ["reports-link", "report", 2],
       ["owners-link", "owners", 3],
-      ["admin-link", "admin", 3],
-      ["back-to-reports", "report", 3],
+      ["dashboard-link", "dashboard", 3],
+      ["reports-link", "report", 3],
     ];
     for (const [button, view, count] of steps) {
       await click(button);
       expectOnly(view);
       expect(gets(f)).toHaveLength(count);
       expect(tid("owners-link")).toBeInTheDocument();
-      expect(tid("admin-link")).toBeInTheDocument();
+      expect(tid("dashboard-link")).toBeInTheDocument();
     }
-    expect(callsOf(f, "GET", "/api/admin/requests")).toHaveLength(3);
+    // one on landing and one per click on Dashboard
+    expect(callsOf(f, "GET", "/api/admin/dashboard")).toHaveLength(4);
   });
 
   it("AC-5: switching away while still loading shows only the other view", async () => {
     adminFetch([() => deferred().promise]);
     await renderApp();
     await open();
-    await click("admin-link");
-    expectOnly("admin");
+    await click("dashboard-link");
+    expectOnly("dashboard");
     expect(maybe("owners-loading")).toBeNull();
   });
 
@@ -273,7 +276,7 @@ describe("AC-5 switching views", () => {
     ["a network failure", (d) => d.reject(new TypeError("offline"))],
   ];
 
-  describe.each(["back-to-reports", "admin-link"])("closed with %s", (button) => {
+  describe.each(["reports-link", "dashboard-link"])("closed with %s", (button) => {
     it.each(late)("AC-5: %s arriving after the panel is closed changes nothing", async (_n, answer) => {
       const d = deferred();
       adminFetch([() => d.promise]);
@@ -284,7 +287,7 @@ describe("AC-5 switching views", () => {
       answer(d);
       await tick(0);
       expect(document.body.innerHTML).toBe(before);
-      expectOnly(button === "admin-link" ? "admin" : "report");
+      expectOnly(button === "dashboard-link" ? "dashboard" : "report");
       expect(maybe("login-tab")).toBeNull();
     });
   });
@@ -294,7 +297,7 @@ describe("AC-5 switching views", () => {
     adminFetch([() => first.promise, list([THREE[1]])]);
     await renderApp();
     await open();
-    await click("back-to-reports");
+    await click("reports-link");
     await open();
     expect(items()).toHaveLength(1);
     first.resolve(fakeRes(200, THREE));
@@ -329,7 +332,7 @@ describe("AC-8 errors", () => {
     const f = adminFetch([() => fakeRes(500, { error: "Once" }), list(THREE)]);
     await renderApp();
     await open();
-    await click("back-to-reports");
+    await click("reports-link");
     await open();
     expect(gets(f)).toHaveLength(2);
     expect(maybe("owners-error")).toBeNull();
